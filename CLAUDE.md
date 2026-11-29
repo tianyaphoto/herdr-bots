@@ -1,6 +1,6 @@
 # herdr-bots
 
-先读 README.md。代码约定：
+先读 README.md（英文，默认）或 README.zh-CN.md（中文）。两份内容要一致：改一份就同步改另一份。代码约定：
 
 - 改状态的逻辑只在 `bin/bot`（src/cli.mjs）一份：插件、大脑、守护进程都调它。
 - `decide()` 保持纯函数，新行为先加测试（`npm test`）。

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
-import { BOTS_HOME, HOME, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
+import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
@@ -161,7 +161,16 @@ function ensureSkills(cfg) {
   }
 }
 
+// PROTOCOL.md 归框架管：每次写设置（大脑启动）时从 templates/common 刷新，框架改了协议，已有的 bot 也跟着更新。
+export function renderProtocol(name) {
+  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME };
+  let text = fs.readFileSync(path.join(REPO, "templates", "common", "PROTOCOL.md"), "utf8");
+  for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
+  return text;
+}
+
 export function writeSettings(cfg) {
+  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name));
   store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
   store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
   ensureSkills(cfg);

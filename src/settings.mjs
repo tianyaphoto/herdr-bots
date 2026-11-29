@@ -89,6 +89,17 @@ const openSettings = (cfg) => ({
   ...hooksOf(cfg),
 });
 
+// bot 之间发消息（bot msg）：受限模式两边都要点名——发的一方 permissions.talksTo 写对方，
+// 收的一方 permissions.acceptsFrom 写发的一方。全开模式的 bot 不用点名。返回 null 表示可以发，否则是不能发的原因。
+export function messageBlocked(fromCfg, toCfg) {
+  if (fromCfg.name === toCfg.name) return "不能给自己发";
+  if (!isOpen(fromCfg) && !(fromCfg.permissions?.talksTo ?? []).includes(toCfg.name))
+    return `${fromCfg.name} 的 bot.json 没在 permissions.talksTo 里写 ${toCfg.name}`;
+  if (!isOpen(toCfg) && !(toCfg.permissions?.acceptsFrom ?? []).includes(fromCfg.name))
+    return `${toCfg.name} 的 bot.json 没在 permissions.acceptsFrom 里写 ${fromCfg.name}`;
+  return null;
+}
+
 export function brainSettings(cfg) {
   if (isOpen(cfg)) return openSettings(cfg);
   const p = cfg.permissions ?? {};
@@ -103,6 +114,7 @@ export function brainSettings(cfg) {
         "Skill",
         ...rw([botDir(cfg.name), ...(p.brainWritable ?? [])]),
         ...BRAIN_COMMANDS.flatMap((c) => [`Bash(${CLI} ${c} ${cfg.name})`, `Bash(${CLI} ${c} ${cfg.name} *)`]),
+        ...(p.talksTo ?? []).map((to) => `Bash(${CLI} msg ${cfg.name} ${to} *)`), // 只能以自己的名义、发给点名的 bot
         ...READ_ONLY_BASH.map((c) => `Bash(${c})`),
       ],
       deny: [...commonDeny(cfg), "WebSearch", "WebFetch"],

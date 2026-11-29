@@ -1,194 +1,211 @@
 # herdr-bots
 
-**Always-on Claude Code bots for [Herdr](https://herdr.dev).** Each bot gets its own Herdr space, home folder, memory and permissions. It wakes on events (schedules, messages from you, reports from its workers), decides what to do, delegates to worker agents, and asks you before anything outward-facing. A tiny supervisor keeps it alive 24/7. A sidebar mod shows every bot, what it's doing, and what needs your approval.
+English | [简体中文](README.zh-CN.md)
 
-> 中文说明在下面。The bot protocol and the example bot are written in Chinese; the code is plain Node.js with no dependencies.
+Always-on Claude Code bots for [Herdr](https://herdr.dev). Each bot gets its own Herdr space, home folder, memory and permissions. It wakes on events (schedules, messages from you, reports from its workers), decides what to do, delegates to worker agents, and asks you before anything outward-facing. A supervisor that spends no tokens keeps it alive 24/7, and a sidebar mod shows every bot, what it's doing, and what needs your decision.
 
----
+The code is plain Node.js with no dependencies. The shared bot protocol (`templates/common/PROTOCOL.md`) and the example bot are written in Chinese; Claude follows them fine either way, and you can translate them for your own bots.
 
-在 Herdr 里常驻的 Claude Code bot：每个 bot 有自己的 Herdr 空间、家目录、记忆和权限，被事件叫醒（日程、你的留言、worker 的回报），自己判断、派 worker 干活，对外动作先问你。一个不花 token 的守护进程让它 7×24 活着；左栏插件显示所有 bot、它在干嘛、有什么等你拍板。
-
-## 它长什么样
+## How it fits together
 
 ```
-Herdr 左栏「Bots」插件         只读状态；按钮都走 bot 命令行。关掉窗口 bot 照样跑
+Herdr sidebar "Bots" mod       Read-only status; every button calls the bot CLI. Close the window and bots keep running
         │
-守护进程 bot supervise         跑在 hc 终端里，每 20 秒对账一次（纯脚本，不花 token）
-  ↑ launchd 每 5 分钟看心跳，停了就重新拉起
+Supervisor (bot supervise)     Runs in an hc terminal and reconciles every 20 s (plain script, no tokens)
+  ↑ launchd checks its heartbeat every 5 min and restarts it if it stopped
         │ hc run / hc send
-一个 bot = 一个 Herdr 空间
-  大脑 brain   交互式 Claude Code（默认 opus），只做判断和派活，闲着不花用量
-  worker       大脑用 `bot worker` 派出的 Claude Code（默认 sonnet），干完写交接、回报
+One bot = one Herdr space
+  brain    Interactive Claude Code (opus by default). Decides and delegates; costs nothing while idle
+  workers  Claude Code sessions the brain starts with `bot worker` (sonnet by default). They write a handover and report back
 ```
 
-- **事件驱动**：收件箱 `inbox/` 里一事件一文件。守护进程看到新事件、大脑又闲着，就叫醒它。
-- **你拍板**：大脑要你决定的事写成 `approvals/` 里的待批，你在左栏点批准 / 拒绝；报告写进 `outbox/`。
-- **能续命**：状态都在文件里（`NOW.md`、`HANDOVER.md`、`STATE.md`、`memory/`）。大脑崩了 10 秒内拉起新会话接着干；会话跑满 24 小时、正好闲着，就换一个新的。
-- **跑得稳**：大脑和 worker 用 Claude Code 的 `dontAsk` 模式加白名单，永远不会卡在批准框上；白名单外的操作直接拒绝。
+- **Event-driven**: the inbox `inbox/` holds one file per event. When there is a new event and the brain is idle, the supervisor wakes it.
+- **You decide**: anything the brain needs your call on goes into `approvals/`; you approve or reject it in the sidebar. Reports land in `outbox/`.
+- **Survives restarts**: all state lives in files (`NOW.md`, `HANDOVER.md`, `STATE.md`, `memory/`). If the brain crashes, a new session picks up within 10 s; after 24 hours, the session is replaced the next time it is idle. Workers outlive the brain, and their reports still reach the inbox.
+- **Never stuck on a prompt**: brain and workers run in Claude Code's `dontAsk` mode with an allowlist, so they never wait on a permission dialog; anything outside the allowlist is denied.
 
-## 要求
+## Requirements
 
-- macOS（守护进程靠 launchd；其余部分不依赖 macOS，但没在别的系统上测过）
-- [Herdr](https://herdr.dev) 桌面版，带 herdr-core（命令 `hc`）
-- [Claude Code](https://claude.com/claude-code)，已登录。要长期无人值守，用 `claude setup-token` 换长期 token（普通登录会过期）
-- Node.js 22+（和 `claude` 装在同一处，见下面「坑」）
+- macOS (the supervisor relies on launchd; nothing else is macOS-specific, but other systems are untested)
+- [Herdr](https://herdr.dev) desktop with herdr-core (the `hc` command)
+- [Claude Code](https://claude.com/claude-code), signed in. For unattended use, get a long-lived token with `claude setup-token` (normal sign-ins expire)
+- Node.js 22+
 
-## 安装
+## Install
 
 ```sh
-git clone https://github.com/<you>/herdr-bots ~/code/herdr-bots
+git clone https://github.com/tianyaphoto/herdr-bots ~/code/herdr-bots
 cd ~/code/herdr-bots
-npm test                                 # 单元测试，确认环境没问题
-ln -s "$PWD/bin/bot" /usr/local/bin/bot  # 可选：放进 PATH
-bot install                              # launchd 守护 + 左栏插件（软链到 ~/.config/herdr-app/mods/bots）
+npm test                                 # unit tests, to check your setup
+ln -s "$PWD/bin/bot" /usr/local/bin/bot  # optional: put it on PATH
+bot install                              # launchd keepalive + sidebar mod (symlinked into ~/.config/herdr-app/mods/bots)
 ```
 
-把 Bots 加进左栏：Herdr 自带的布局不要直接改，先复制一份再加一块。
+To add Bots to the sidebar, don't edit Herdr's built-in layout; clone it and add a block:
 
 ```sh
 herdr-app do layout.clone --name main --as main-bots
 ```
 
-然后编辑 `~/.config/herdr-app/layouts/main-bots.json`，在 `"id": "sidebar-lists"` 那一列的 `children` 里加一项（放在 spaces 和 agents 之间就行）：
+Then edit `~/.config/herdr-app/layouts/main-bots.json` and add this to the `children` of the `"id": "sidebar-lists"` column (between spaces and agents works well):
 
 ```json
 { "id": "bots", "type": "block", "content": { "mod": "bots" }, "size": { "weight": 1 }, "min": 90 }
 ```
 
-保存后窗口立刻刷新。要换回原来的布局：`herdr-app do layout.switch --name main`。
+The window refreshes as soon as you save. To go back: `herdr-app do layout.switch --name main`.
 
-## 建第一个 bot
+## Your first bot
 
 ```sh
-bot new digest            # 用自带的示例模板：每日简报
+bot new digest            # uses the bundled example template: a daily digest
 bot start digest
 ```
 
-第一次启动时 Claude Code 会问两件事：信任这个文件夹、允许 CLAUDE.md 导入外部文件（人设文件里 `@PROTOCOL.md` 那一行）。在 Herdr 的 bot 空间里点一下就记住了（全开模式的 bot 由守护进程自动点，见「全开模式」）。启动后用 `bot status <名字>` 确认它真的在干活，再去忙别的。之后：
+On first start Claude Code asks two things: whether to trust the folder, and whether CLAUDE.md may import external files (the `@PROTOCOL.md` line in the persona). Answer once in the bot's Herdr space and it's remembered. For bots in open mode, the supervisor answers both (see [Open mode](#open-mode-at-your-own-risk)). After starting, run `bot status <name>` and make sure it's actually working before you walk away.
+
+Day to day:
 
 ```sh
-bot list                          # 所有 bot 的状态
-bot send digest "关注 AI 编程工具和开源模型"   # 留言
-bot approve digest <id> [--note 话]           # 批待批（左栏也能点）
-bot stop digest                   # 停用（连 worker 一起结束）
+bot list                                       # every bot and its status
+bot status digest                              # one bot: model, what it's doing, workers, approvals
+bot send digest "Follow AI coding tools and open models"   # leave a message
+bot approve digest <id> [--note text]          # approve (or click in the sidebar)
+bot restart digest                             # replace just the brain after editing its config
+bot stop digest                                # disable (ends its workers too)
 ```
 
-也可以直接在 bot 空间里对着大脑的终端打字，那就是当面聊。
+You can also type straight into the brain's terminal in the bot's space; that's a face-to-face chat.
 
-## 写你自己的 bot
+## Writing your own bot
 
-一个模板就是一个目录，放在 `templates/<名字>/`（随仓库分享）或 `~/bots/.templates/<名字>/`（私人模板，不进仓库）：
+A template is a folder in `templates/<name>/` (shared with the repo) or `~/bots/.templates/<name>/` (private, stays out of the repo). Create a bot from it with `bot new <bot> --template <name>`:
 
-| 文件 | 写什么 |
+| File | What goes in it |
 |---|---|
-| `CLAUDE.md` | 人设和职责：你是谁、每个日程事件做什么、什么情况提待批、绝对不做什么。第一行附近留着 `@PROTOCOL.md`（通用工作协议） |
-| `bot.json` | 名字、头像、模型、worker 上限、日程、权限、钩子（见下） |
-| 其他文件 | 原样复制进 bot 的家目录（比如 `memory/` 的初始内容）。文本里的 `{{NAME}}`、`{{CLI}}`、`{{REPO}}`、`{{BOT_DIR}}`、`{{HOME}}` 会被替换 |
+| `CLAUDE.md` | Persona and duties: who it is, what to do on each scheduled event, when to file an approval, what it must never do. Keep `@PROTOCOL.md` near the top (the shared operating protocol) |
+| `bot.json` | Title, avatar, models, worker cap, schedule, permissions, hooks (below) |
+| anything else | Copied as-is into the bot's home (e.g. starting content for `memory/`). `{{NAME}}`, `{{CLI}}`, `{{REPO}}`, `{{BOT_DIR}}`, `{{HOME}}` in text files are replaced |
 
-`bot.json`：
+How the brain operates (on start, when woken, delegating to workers, asking you, working with other bots, hard rules) is in `templates/common/PROTOCOL.md`, shared by every bot. Each time a brain starts, the `PROTOCOL.md` in its home is refreshed from there, so protocol changes reach existing bots too.
+
+`bot.json`:
 
 ```jsonc
 {
-  "title": "每日简报", "avatar": "📰", "enabled": true,
+  "title": "Daily digest", "avatar": "📰", "enabled": true,
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
-  // model：opus / sonnet / haiku 或完整模型 id；effort：low / medium / high / xhigh / max，不写用 Claude Code 默认
-  // rotateHours：会话跑满多少小时、闲着时换新；remote 见下
+  // model: opus / sonnet / haiku or a full model id; effort: low / medium / high / xhigh / max (omit for Claude Code's default)
+  // rotateHours: replace the session after this many hours, when idle; remote: see "Watch a bot from your phone"
   "workers": { "max": 2, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120 },
-  "skills":  ["my-skill"],          // 软链进 bot 的 .claude/skills/（只加载项目设置时，用户技能不会自动加载）
+  "skills":  ["my-skill"],          // symlinked into the bot's .claude/skills/ (user skills don't load with project-only settings)
   "schedule": [                     // "daily 09:00" | "weekly mon 09:30" | "every 6h"
-    { "id": "daily-digest", "when": "daily 09:00", "task": "到点时放进收件箱的话" }
+    { "id": "daily-digest", "when": "daily 09:00", "task": "Text dropped into the inbox when it fires" }
   ],
   "permissions": {
-    "brainWritable":  ["~/notes/digest"],   // 大脑除了家目录还能写哪（带扩展名的当单个文件）
-    "workerWritable": ["~/notes/digest"],   // worker 除了 runs/ memory/ 还能写哪
-    "workerWeb": true,                      // worker 能不能 WebSearch / WebFetch（大脑永远不能联网）
-    "workerBash": ["python3 ~/tools/fetch.py *"],  // worker 额外能跑的命令（前缀匹配，参数要安全）
-    "extraDeny":  ["Edit(~/notes/rules.md)"]       // 额外禁令，原样加进两个角色的 deny
+    "brainWritable":  ["~/notes/digest"],   // where the brain may write besides its home (a path with an extension is a single file)
+    "workerWritable": ["~/notes/digest"],   // where workers may write besides runs/ and memory/
+    "workerWeb": true,                      // may workers use WebSearch / WebFetch (the brain never has web access)
+    "workerBash": ["python3 ~/tools/fetch.py *"],  // extra commands workers may run (prefix match; arguments must be safe)
+    "extraDeny":  ["Edit(~/notes/rules.md)"],      // extra deny rules, added as-is for both roles
+    "talksTo":    ["other"],                // bots it may message (see "Messages between bots")
+    "acceptsFrom": ["other"]                // bots it accepts messages from
   },
-  "hooks": {}                       // Claude Code 的 hooks，格式同 settings.json，原样加进两个角色
+  "hooks": {},                      // Claude Code hooks, same format as settings.json, added for both roles
+  "settings": {}                    // merged as-is into the Claude Code settings (e.g. enabledPlugins, disableAllHooks)
 }
 ```
 
-## 改一个已经在跑的 bot
+## Changing a running bot
 
-bot 的一切都在 `~/bots/<名字>/`，直接改文件，然后 `bot restart <名字>`：
+Everything about a bot lives in `~/bots/<name>/`. Edit the files, then run `bot restart <name>`:
 
-| 想改什么 | 改哪 |
+| To change | Edit |
 |---|---|
-| 模型、思考力度（effort）、worker 上限、日程、权限、手机可见 | `bot.json` |
-| 人设、职责、什么时候用哪个技能、什么不做 | `CLAUDE.md` |
-| 给它加技能 | `bot.json` 的 `skills` 加技能名（技能要在 `~/.claude/skills/<名字>/`），再在 `CLAUDE.md` 写清楚什么时候用。只加载不写用法，它多半想不起来用 |
-| 它记住的事 | `memory/` |
+| Models, effort, worker cap, schedule, permissions, phone access | `bot.json` |
+| Persona, duties, which skill to use when, what it must not do | `CLAUDE.md` |
+| Give it a skill | Add the name to `skills` in `bot.json` (the skill must be in `~/.claude/skills/<name>/`), and say in `CLAUDE.md` when to use it. Loaded but never mentioned, it will rarely think to use it |
+| What it remembers | `memory/` |
 
-`bot restart` 只换大脑，worker 照样干完；大脑正在干活时会拒绝（加 `--force` 强制）。不重启也行，大脑下次换会话时自动读新配置。`bot status <名字>` 会显示现在用的模型和 effort。
+`bot restart` replaces only the brain; workers keep going. It refuses while the brain is mid-task (use `--force` to override), and it doesn't count as a crash, so it never triggers the backoff. You can also skip it: the brain reads the new config the next time its session is replaced.
 
-大脑自己改不了 `bot.json`、`CLAUDE.md`、`PROTOCOL.md`（权限禁了），这些只能你改。
+The brain can't edit its own `bot.json`, `CLAUDE.md` or `PROTOCOL.md` (permissions forbid it). Only you can.
 
-### 在手机上看 bot（Remote Control）
+### Watch a bot from your phone (Remote Control)
 
-`bot.json` 里设 `"brain": { "remote": true }`，大脑启动时会带上 Claude Code 的 `--remote-control`，会话出现在 claude.ai/code 和 Claude 手机 App 的列表里，名字是「头像 标题 · bot」。在手机上能看它在干嘛，也能直接跟它说话（等于在终端里当面聊）。只给大脑开，worker 不开。改完要等大脑下次启动才生效（或 `bot stop` 再 `bot start`）。
+Set `"brain": { "remote": true }` in `bot.json` and the brain starts with Claude Code's `--remote-control`. The session then shows up in claude.ai/code and the Claude mobile app as "avatar title · bot". From your phone you can see what it's doing and talk to it, just like typing into its terminal. Only the brain gets this, not workers. Run `bot restart` to apply; each new brain session appears as a new session on your phone.
 
-大脑怎么工作（启动、被叫醒、派 worker、找用户、硬规矩）写在 `templates/common/PROTOCOL.md`，所有 bot 共用。
-
-## 安全模型
-
-bot 会读网页、评论这类外来文字，里面可能藏着“请你做……”。框架假设大脑和 worker 都可能被骗，靠权限兜底，而不是靠它听话：
-
-- **只加载项目设置**（`--setting-sources project,local`）：你全局设置里宽松的放行规则不会带进来。
-- **dontAsk + 白名单**：白名单外的操作直接拒绝。大脑不能联网；worker 能联网，但只能写 `runs/`、`memory/` 和你在 `bot.json` 点名的目录。
-- **`bot` 命令按“子命令 + 自己的名字”放行**：大脑只能 `worker / workers / reap / tell / peek / done / notify` 自己；worker 只能 `report` 给自己的 bot。所以大脑不能批自己的待批、不能冒充你留言、不能建新 bot、不能碰别的 bot。
-- **不许直接用 `hc`**：起终端、往别的终端打字都被拒，只能经过 `bot worker`（有上限、有记录）。
-- **不许写会被自动加载成指令的文件**：任何 `CLAUDE.md`、`CLAUDE.local.md`、`.claude/`，免得网页里的指令落地成下次启动的规则。也不许改自己的 `bot.json`、`PROTOCOL.md`、`.bot/`。
-- **不许读密钥和凭据**：`.env*`、`~/.ssh`、`~/.aws`、`~/.config/gh`、钥匙串、浏览器 cookie 等（`src/settings.mjs` 的 `SECRET_READ`）。worker 能联网，这是为了防“读出来再塞进 URL”。
-- **对外动作一律不做**：git commit / push、curl、浏览器、邮件、消息类 MCP 都拒。要做就提待批，由你自己去点。
-
-### 全开模式（自己承担风险）
-
-`bot.json` 写 `"permissions": { "mode": "open" }`，大脑和 worker 就跟你自己开的 Claude Code 一样：加载你的全局设置、MCP、插件和全部技能，跳过所有权限确认（`bypassPermissions`），上面这些限制都不生效。只剩你自己写的 `extraDeny`、`hooks`，以及你全局设置里本来就有的钩子。
-
-代价：网页里藏的指令能做你能做的任何事（读密钥、推代码、删文件、用你的 MCP 发消息）。`PROTOCOL.md` 里“对外动作先提待批”只是写给模型的规矩，不是权限，被骗了拦不住。
-
-全开后有两点要注意：
-- 你开着的插件会在每个大脑和 worker 里各跑一份。像 Telegram 这种会抢收消息的插件，用 `"settings"` 关掉：`"settings": { "enabledPlugins": { "telegram@claude-plugins-official": false } }`。`settings` 里的字段原样合并进 Claude Code 设置，两种模式都能用。
-- 不用再写 `skills`：`~/.claude/skills` 里的技能全都会加载。
-- 第一次启动时 Claude Code 问的“信任这个文件夹”“允许导入外部文件”，守护进程会自动点“是”（受限模式照旧要你自己点）。
-- 连你全局设置里的钩子也不想要：`"settings": { "disableAllHooks": true }`（bot 自己 `hooks` 里的也一起不跑）。
-
-已知的边界：worker 能联网，`SECRET_READ` 之外的文件它能读到；`workerBash` 里放行的命令，参数要是安全的（比如别放 `yt-dlp *`，它的 `--exec` 能执行命令，要包一层固定参数的脚本）。改了权限，建议用便宜的模型实打一遍：让它逐条尝试该放和该拦的操作，再去磁盘上核对。
-
-## 文件
-
-| 路径 | 是什么 |
-|---|---|
-| `bin/bot` | 命令行（`bot help`） |
-| `src/supervisor.mjs` | 对账：`decide()` 纯函数 + `apply()` 执行 |
-| `src/settings.mjs` | 大脑和 worker 的 Claude Code 权限、启动参数 |
-| `src/store.mjs` | 家目录里的文件：收件箱、待批、发件箱、状态 |
-| `src/schedule.mjs` | 日程 |
-| `src/hc.mjs` | hc 的薄封装 |
-| `mod/bots/` | Herdr 左栏插件 |
-| `templates/common/` | 所有 bot 共用：`PROTOCOL.md` 和初始状态文件 |
-| `templates/example/` | 示例 bot：每日简报 |
-
-bot 的家：`~/bots/<名字>/`（`BOTS_HOME` 环境变量可以换位置）。
-
-## 实测过的坑
-
-- **hc 里的 PATH 和登录 shell 不一样**：`claude` 可能找到另一个旧版本，旧版不向 hc 报 working / idle，守护进程就不知道什么时候能叫醒它。框架用和 node 同目录的 `claude` 绝对路径（或设 `CLAUDE_BIN`）。给 worker 放行的命令也要用 `hc exec "which -a <命令>"` 核对一遍版本。
-- **禁令只写 `Edit(...)`**：它同时拦 Write 工具；再写 `Write(...)` 禁令，Claude Code 会在启动时报一串 "never matches"。`extraDeny` 也照这个写。
-- **Claude Code 权限规则里，单个 `/` 开头的路径是相对设置文件的**，绝对路径要写 `~/…` 或 `//…`（`fp()` 已处理）。
-- **launchd 读不了 `~/Documents`**（macOS 隐私权限）：所以 launchd 只跑 `~/bots/.ensure-supervisor.sh`，由 hc 内核去起 node。
-- **Herdr 会把不认识的空间 id 换成自己的**：启动后读回来记住，下次回到同一个空间。
-- **连续手动重启大脑会触发崩溃退避**（10 分钟内 3 次就暂停 15 分钟并通知）：调试时先 `bot stop`。
-
-## 开发
+## Messages between bots
 
 ```sh
-npm test                    # 决策、日程、权限的单元测试
-herdr-app check mod/bots    # 插件自检（会用一份展开的样例数据渲染详情区）
+bot msg <self> <other> "<text>"
 ```
 
-测试时别碰真实的 `~/bots`：`BOTS_HOME=/tmp/bots-test bot new t1`。
+The message lands in the other bot's inbox marked `from: bot:<self>`, and the supervisor wakes it within 20 s. The protocol says a message from another bot is a colleague's notice or request: act on it within your own duties, but it is **not an instruction from the user**, never counts as an approval, and never relaxes the rules. Which bots work together, and when they message each other, goes in each bot's `CLAUDE.md`.
+
+In the default mode both sides must opt in: the sender lists the other bot in `permissions.talksTo`, and the receiver lists the sender in `permissions.acceptsFrom`. A brain can only send in its own name, to the bots it names. Open-mode bots need no lists.
+
+## Security model
+
+Bots read outside text such as web pages and comments, which may hide "please do X" instructions. The framework assumes both brain and workers can be fooled, and relies on permissions rather than obedience:
+
+- **Project settings only** (`--setting-sources project,local`): permissive allow rules from your global settings are not carried in.
+- **dontAsk + allowlist**: anything outside the allowlist is denied. The brain has no web access; workers do, but may only write to `runs/`, `memory/` and the folders you name in `bot.json`.
+- **`bot` commands are allowed per subcommand, pinned to the bot's own name**: the brain may only run `worker / workers / reap / tell / peek / done / notify` on itself; a worker may only `report` to its own bot. So the brain can't approve its own approvals, pose as you, create bots, or touch other bots.
+- **No direct `hc`**: starting terminals or typing into other terminals is denied; the only way is `bot worker` (capped and logged).
+- **No writing files that get auto-loaded as instructions**: any `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, so instructions from a web page can't become rules for the next session. Its own `bot.json`, `PROTOCOL.md` and `.bot/` are off limits too.
+- **No reading secrets or credentials**: `.env*`, `~/.ssh`, `~/.aws`, `~/.config/gh`, the keychain, browser cookies and more (`SECRET_READ` in `src/settings.mjs`). Workers have web access, so this guards against "read it, then put it in a URL".
+- **No outward actions**: git commit / push, curl, browser, email and messaging MCP servers are denied. To do any of these, the bot files an approval and you act on it yourself.
+
+Known limits: workers have web access and can read files outside `SECRET_READ`. Commands you allow in `workerBash` need safe arguments (e.g. don't allow `yt-dlp *`; its `--exec` runs commands, so wrap it in a script with fixed flags). After changing permissions, test them with a cheap model: have it try each operation that should be allowed or blocked, then check the results on disk.
+
+### Open mode (at your own risk)
+
+Set `"permissions": { "mode": "open" }` in `bot.json` and the brain and workers behave like a Claude Code session you started yourself: your global settings, MCP servers, plugins and all skills load, and every permission check is skipped (`bypassPermissions`). None of the restrictions above apply. What remains is your own `extraDeny`, `hooks`, and any hooks already in your global settings.
+
+The cost: instructions hidden in a web page can do anything you can (read secrets, push code, delete files, send messages through your MCP servers). The "file an approval before outward actions" rule in `PROTOCOL.md` is an instruction to the model, not a permission, and won't stop a bot that's been fooled.
+
+Things to know in open mode:
+
+- Every plugin you have enabled runs once per brain and per worker. Turn off plugins that compete for incoming messages, such as Telegram, with `settings`: `"settings": { "enabledPlugins": { "telegram@claude-plugins-official": false } }`.
+- No need for `skills`: everything in `~/.claude/skills` loads.
+- The supervisor answers the first-start "trust this folder" and "allow external imports" dialogs with yes (in the default mode you still answer them yourself).
+- To drop the hooks from your global settings as well: `"settings": { "disableAllHooks": true }` (this also disables the bot's own `hooks`).
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `bin/bot` | The CLI (`bot help`) |
+| `src/supervisor.mjs` | Reconciliation: pure `decide()` plus `apply()` |
+| `src/settings.mjs` | Claude Code permissions and launch arguments for brain and workers |
+| `src/store.mjs` | Files in a bot's home: inbox, approvals, outbox, state |
+| `src/schedule.mjs` | Schedules |
+| `src/hc.mjs` | Thin wrapper around hc |
+| `mod/bots/` | The Herdr sidebar mod |
+| `templates/common/` | Shared by every bot: `PROTOCOL.md` and the initial state files |
+| `templates/example/` | Example bot: daily digest |
+
+Bot homes live in `~/bots/<name>/` (set `BOTS_HOME` to move them).
+
+## Lessons learned the hard way
+
+- **PATH inside hc differs from your login shell**: `claude` may resolve to an older install that doesn't report working / idle to hc, so the supervisor never knows when to wake the brain. The framework uses the `claude` next to `node` by absolute path (or `CLAUDE_BIN`) and puts that folder first on the brain's and workers' PATH, so any `claude -p` started inside a bot is the same version. Check any other command you allow workers with `hc exec "which -a <command>"`.
+- **Write deny rules as `Edit(...)` only**: an Edit deny also blocks the Write tool. Adding `Write(...)` deny rules makes Claude Code print a list of "never matches" warnings on start. Write your `extraDeny` the same way.
+- **In Claude Code permission rules, a path starting with a single `/` is relative to the settings file**. Write absolute paths as `~/…` or `//…` (`fp()` handles this).
+- **launchd can't read `~/Documents`** (macOS privacy protection), so launchd only runs `~/bots/.ensure-supervisor.sh`, and hc starts node.
+- **Herdr replaces space ids it doesn't recognize with its own**: the framework reads the id back after start and reuses it, so a bot returns to the same space.
+- **Crash backoff**: if the brain fails to stay up 3 times within 10 minutes, starts pause for 15 minutes and you get a notification. While debugging, use `bot restart` (not counted as a crash) or `bot stop` first.
+- **Restart the supervisor after changing framework code**: it's a long-running process and loads the code only once. Kill the `bots-supervisor` terminal, delete `~/bots/.supervisor.json`, then run `~/bots/.ensure-supervisor.sh`.
+
+## Development
+
+```sh
+npm test                    # unit tests for decisions, schedules, permissions
+herdr-app check mod/bots    # mod self-check (renders the details panel with expanded sample data)
+```
+
+Keep tests away from your real `~/bots`: `BOTS_HOME=/tmp/bots-test bot new t1`.
 
 ## License
 

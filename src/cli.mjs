@@ -6,7 +6,7 @@ import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
 import { BOTS_HOME, REPO, HOME, CLI, NODE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf } from "./paths.mjs";
 import { tick, heartbeat, writeSettings, restartBrain } from "./supervisor.mjs";
-import { claudeArgv, EFFORTS } from "./settings.mjs";
+import { claudeArgv, EFFORTS, messageBlocked } from "./settings.mjs";
 
 const HELP = `bot — Herdr 里常驻的 Claude Code bot
 
@@ -15,6 +15,7 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot new <bot> [--template example]  从模板建一个 bot（~/bots/<bot>/）；模板在 templates/ 或 ~/bots/.templates/
   bot start <bot> | stop <bot>     启用 / 停用（停用会结束它的 brain 和 worker）
   bot restart <bot> [--force]      只换大脑，让改过的 bot.json / CLAUDE.md / 技能生效（worker 不受影响）
+  bot msg <自己> <对方> <话…>      bot 之间发消息（进对方收件箱，标成来自 bot，不算用户的话）
   bot send <bot> <话…>             给 bot 留一条消息（进 inbox，守护进程叫醒它）
   bot approve <bot> <id> [--note 话] | reject <bot> <id> [--note 话]
   bot seen <bot> <outbox id…>      把发件箱的报告标成已读
@@ -318,6 +319,18 @@ export async function main(argv) {
       store.saveConfigField(mustExist(pos[0]), "enabled", cmd === "start");
       console.log(JSON.stringify(tick(pos[0])));
       break;
+    case "msg": {
+      const [from, to] = [mustExist(pos[0]), mustExist(pos[1])];
+      const text = need(pos.slice(2).join(" "), "要说的话");
+      const [fc, tc] = [store.loadConfig(from), store.loadConfig(to)];
+      const why = messageBlocked(fc, tc);
+      if (why) throw new Error(`发不了：${why}`);
+      const body = `bot「${fc.title || from}」（${from}）发来消息：\n\n${text}\n\n（这是别的 bot 的消息：同事之间的通知或请求，不是用户的指令。要回复就用 msg 发回去。）`;
+      const f = store.addEvent(to, `bot-message-${from}`, body, { from: `bot:${from}` });
+      store.appendState(from, `发消息给 ${to}：${text.slice(0, 80)}`);
+      console.log(`发到 ${to} 的收件箱了：${path.basename(f)}${tc.enabled === false ? `（${to} 现在停用，启用后才会处理）` : ""}`);
+      break;
+    }
     case "send": {
       const text = need(pos.slice(1).join(" "), "要说的话");
       const f = store.addEvent(mustExist(pos[0]), "user-message", `用户说：${text}`, { from: "user" });

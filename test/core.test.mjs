@@ -259,3 +259,27 @@ test("首次启动的确认框：认得出、知道选中的是不是“是”",
   assert.deepEqual(pickDialog(" ❯ No, exit\n   Yes, I trust this folder"), { yes: "Yes, I trust this folder", selected: false });
   assert.deepEqual(pickDialog("   No, disable external imports\n  ❯ Yes, allow external imports"), { yes: "Yes, allow external imports", selected: true });
 });
+
+test("bot 之间发消息：受限模式两边都要点名，全开模式不用", async () => {
+  const { messageBlocked } = await import("../src/settings.mjs");
+  const locked = (name, p = {}) => ({ name, permissions: p });
+  const open = (name) => ({ name, permissions: { mode: "open" } });
+  assert.match(messageBlocked(open("a"), open("a")), /自己/);
+  assert.equal(messageBlocked(open("a"), open("b")), null);
+  assert.match(messageBlocked(locked("a"), open("b")), /talksTo/);
+  assert.equal(messageBlocked(locked("a", { talksTo: ["b"] }), open("b")), null);
+  assert.match(messageBlocked(open("a"), locked("b")), /acceptsFrom/);
+  assert.equal(messageBlocked(locked("a", { talksTo: ["b"] }), locked("b", { acceptsFrom: ["a"] })), null);
+  // 受限的大脑只能以自己的名义、发给点名的 bot
+  const allow = brainSettings({ ...cfg, permissions: { talksTo: ["b"] } }).permissions.allow;
+  assert.ok(allow.some((r) => r.endsWith(` msg ${cfg.name} b *)`)));
+  assert.ok(!allow.some((r) => / msg /.test(r) && !r.endsWith(` msg ${cfg.name} b *)`)));
+  assert.ok(!brainSettings(cfg).permissions.allow.some((r) => / msg /.test(r)), "没点名就没有 msg");
+});
+
+test("PROTOCOL.md 从框架模板渲染，变量都替换掉", async () => {
+  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const t = renderProtocol("yt");
+  assert.ok(!t.includes("{{"), "还有没替换的变量");
+  assert.ok(t.includes(" msg yt ") && t.includes("和别的 bot 协作"));
+});
