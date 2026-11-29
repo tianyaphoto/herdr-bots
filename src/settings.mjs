@@ -80,6 +80,20 @@ const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "g
 // brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
 export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify"];
 
+// 夜间整理记忆的会话：不管 bot 是不是全开，都只能读、只能改 memory/ 和写一份 outbox 报告，不能跑命令、不能联网。
+// 它要读 STATE.md 和记忆里抄来的外来文字，权限收紧才放心让它半夜自己跑。
+export function tidySettings(cfg) {
+  const dir = botDir(cfg.name);
+  return {
+    permissions: {
+      defaultMode: "dontAsk",
+      allow: ["Read", "Glob", "Grep", ...rw([path.join(dir, "memory"), path.join(dir, "outbox")])],
+      deny: ["Bash", "WebSearch", "WebFetch", "Agent", "NotebookEdit", ...SECRET_READ.map((f) => `Read(${f})`)],
+    },
+    disableAllHooks: true,
+  };
+}
+
 // "open"：和你自己开的 Claude Code 一样——加载你的全局设置、MCP、插件和技能，跳过所有权限确认。
 // 只留 bot.json 里自己写的 extraDeny 和 hooks（以及你全局设置里本来就有的钩子）。
 export const isOpen = (cfg) => cfg.permissions?.mode === "open";
@@ -155,8 +169,8 @@ export const remoteName = (cfg) => `${cfg.avatar ? cfg.avatar + " " : ""}${cfg.t
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 export function claudeArgv(cfg, role, { model, effort, title, prompt }) {
-  const extra = writableDirs(cfg, role);
-  const open = isOpen(cfg);
+  const extra = role === "tidy" ? [] : writableDirs(cfg, role);
+  const open = role !== "tidy" && isOpen(cfg); // 整理记忆永远是受限的
   return [
     // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
     // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。

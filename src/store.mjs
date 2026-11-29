@@ -31,10 +31,25 @@ export function listBots() {
     .sort();
 }
 
+// bot.json 的默认值。权限默认全开（"open"）；要受限写 "permissions": { "mode": "locked" }。
+// 注意：settings.mjs 里的函数拿到没写 mode 的对象时按受限处理（单测直接传对象），默认全开只在这里补。
+export function withDefaults(name, cfg) {
+  return {
+    name,
+    enabled: true,
+    schedule: [],
+    ...cfg,
+    brain: { model: "opus", ...cfg.brain },
+    workers: { max: 3, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers },
+    permissions: { mode: "open", ...cfg.permissions },
+    memoryTidy: { enabled: true, at: "03:00", model: "sonnet", ...cfg.memoryTidy },
+  };
+}
+
 export function loadConfig(name) {
   const cfg = readJson(path.join(botDir(name), "bot.json"));
   if (!cfg) throw new Error(`没有这个 bot，或 bot.json 坏了：${name}`);
-  return { name, enabled: true, schedule: [], ...cfg, brain: { model: "opus", ...cfg.brain }, workers: { max: 2, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers } };
+  return withDefaults(name, cfg);
 }
 
 export function saveConfigField(name, key, value) {

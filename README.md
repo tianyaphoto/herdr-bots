@@ -22,7 +22,10 @@ One bot = one Herdr space
 - **Event-driven**: the inbox `inbox/` holds one file per event. When there is a new event and the brain is idle, the supervisor wakes it.
 - **You decide**: anything the brain needs your call on goes into `approvals/`; you approve or reject it in the sidebar. Reports land in `outbox/`.
 - **Survives restarts**: all state lives in files (`NOW.md`, `HANDOVER.md`, `STATE.md`, `memory/`). If the brain crashes, a new session picks up within 10 s; after 24 hours, the session is replaced the next time it is idle. Workers outlive the brain, and their reports still reach the inbox.
-- **Never stuck on a prompt**: brain and workers run in Claude Code's `dontAsk` mode with an allowlist, so they never wait on a permission dialog; anything outside the allowlist is denied.
+- **The brain manages, workers do**: the brain only breaks work into tasks, orchestrates them (up to 3 workers at once by default) and checks the results. Every piece of actual work (research, writing, scripts, file edits) goes to a worker with a written brief and comes back with a handover.
+- **Never stuck on a prompt**: by default bots run with your own Claude Code setup and skip permission prompts. A locked mode with an allowlist is one line away (see [Security](#security-open-by-default-locked-on-request)).
+- **Keeps itself healthy**: `bot doctor` checks sign-in expiry, the supervisor, stuck dialogs, crash loops and unprocessed events; the supervisor runs it every 30 minutes and notifies you about new problems.
+- **Tidies its memory at night**: a separate, locked-down session cleans up each bot's `memory/` after 03:00 on days with activity. It snapshots first and writes a report, and you can review or undo it.
 
 ## Requirements
 
@@ -57,18 +60,30 @@ The window refreshes as soon as you save. To go back: `herdr-app do layout.switc
 
 ## Your first bot
 
+The easiest way is the wizard:
+
+```sh
+bot create                                   # it asks what the bot should do
+bot create hn "Every morning at 8, summarize the AI stories on the Hacker News front page"
+```
+
+It starts a Claude Code session that follows [`docs/creating-bots.md`](docs/creating-bots.md): it asks a few questions (one at a time, each with a recommended answer), writes the persona and `bot.json` as a private template, creates and starts the bot, and doesn't report back until it has seen the bot actually working.
+
+Or by hand, from a template:
+
 ```sh
 bot new digest            # uses the bundled example template: a daily digest
 bot start digest
 ```
 
-On first start Claude Code asks two things: whether to trust the folder, and whether CLAUDE.md may import external files (the `@PROTOCOL.md` line in the persona). Answer once in the bot's Herdr space and it's remembered. For bots in open mode, the supervisor answers both (see [Open mode](#open-mode-at-your-own-risk)). After starting, run `bot status <name>` and make sure it's actually working before you walk away.
+On first start Claude Code asks whether to trust the folder and whether CLAUDE.md may import external files. The supervisor answers both for you (in locked mode you answer them yourself in the bot's Herdr space). After starting, run `bot status <name>` and make sure it's actually working before you walk away.
 
 Day to day:
 
 ```sh
 bot list                                       # every bot and its status
 bot status digest                              # one bot: model, what it's doing, workers, approvals
+bot doctor                                     # health check for everything
 bot send digest "Follow AI coding tools and open models"   # leave a message
 bot approve digest <id> [--note text]          # approve (or click in the sidebar)
 bot restart digest                             # replace just the brain after editing its config
@@ -97,12 +112,14 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
   // model: opus / sonnet / haiku or a full model id; effort: low / medium / high / xhigh / max (omit for Claude Code's default)
   // rotateHours: replace the session after this many hours, when idle; remote: see "Watch a bot from your phone"
-  "workers": { "max": 2, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120 },
+  "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120 },
+  "memoryTidy": { "enabled": true, "at": "03:00", "model": "sonnet" },   // nightly memory cleanup
   "skills":  ["my-skill"],          // symlinked into the bot's .claude/skills/ (user skills don't load with project-only settings)
   "schedule": [                     // "daily 09:00" | "weekly mon 09:30" | "every 6h"
     { "id": "daily-digest", "when": "daily 09:00", "task": "Text dropped into the inbox when it fires" }
   ],
   "permissions": {
+    "mode": "open",                         // default. "locked" turns on everything below
     "brainWritable":  ["~/notes/digest"],   // where the brain may write besides its home (a path with an extension is a single file)
     "workerWritable": ["~/notes/digest"],   // where workers may write besides runs/ and memory/
     "workerWeb": true,                      // may workers use WebSearch / WebFetch (the brain never has web access)
@@ -143,34 +160,61 @@ bot msg <self> <other> "<text>"
 
 The message lands in the other bot's inbox marked `from: bot:<self>`, and the supervisor wakes it within 20 s. The protocol says a message from another bot is a colleague's notice or request: act on it within your own duties, but it is **not an instruction from the user**, never counts as an approval, and never relaxes the rules. Which bots work together, and when they message each other, goes in each bot's `CLAUDE.md`.
 
-In the default mode both sides must opt in: the sender lists the other bot in `permissions.talksTo`, and the receiver lists the sender in `permissions.acceptsFrom`. A brain can only send in its own name, to the bots it names. Open-mode bots need no lists.
+In locked mode both sides must opt in: the sender lists the other bot in `permissions.talksTo`, and the receiver lists the sender in `permissions.acceptsFrom`. A locked brain can only send in its own name, to the bots it names. Open-mode bots (the default) need no lists.
 
-## Security model
+## Health checks (`bot doctor`)
 
-Bots read outside text such as web pages and comments, which may hide "please do X" instructions. The framework assumes both brain and workers can be fooled, and relies on permissions rather than obedience:
+```sh
+bot doctor
+```
 
-- **Project settings only** (`--setting-sources project,local`): permissive allow rules from your global settings are not carried in.
-- **dontAsk + allowlist**: anything outside the allowlist is denied. The brain has no web access; workers do, but may only write to `runs/`, `memory/` and the folders you name in `bot.json`.
-- **`bot` commands are allowed per subcommand, pinned to the bot's own name**: the brain may only run `worker / workers / reap / tell / peek / done / notify` on itself; a worker may only `report` to its own bot. So the brain can't approve its own approvals, pose as you, create bots, or touch other bots.
+Checks Node and Claude Code, **when your Claude Code sign-in expires** (when it does, every bot stops), the supervisor's heartbeat, free disk space and hc. For each bot it checks whether the brain is running, stuck on a dialog or in crash backoff, and whether events sat unprocessed for 30 minutes or approvals for 2 days. It also checks for typos in `effort` or the schedule. Each problem comes with a suggested fix, and the exit code is non-zero if anything needs fixing.
+
+The supervisor runs the same checks every 30 minutes and sends a macOS notification for each new problem (once a day per problem). Sign-in expiry warns from 3 days out and fails inside 1 day; for unattended use switch to `claude setup-token`.
+
+## Nightly memory tidy
+
+Long-running bots pile up notes. Every night after `memoryTidy.at` (03:00 by default), on days the bot did something, the supervisor:
+
+1. snapshots `memory/` into `.bot/memory-snapshots/<id>/` (the last 14 are kept);
+2. starts a separate session that may only read, edit `memory/` and write one report to `outbox/`: no commands, no web, no MCP, even for open-mode bots;
+3. that session merges duplicates, drops notes later facts overturned, files loose notes under the right topic, fixes the index and copies anything worth keeping from `STATE.md`. It never deletes the user's decisions, preferences or reasons for rejecting something;
+4. the report (`outbox/<date>-记忆整理-<time>.md`) lists every change and ends with the undo command.
+
+```sh
+bot memory-diff <bot> [snapshot]   # what changed since the snapshot
+bot memory-undo <bot> [snapshot]   # put the snapshot back (the current state is saved first, so undo is undoable)
+bot memory-tidy <bot>              # tidy now instead of tonight
+```
+
+A new bot only records a baseline on its first night. Turn it off with `"memoryTidy": { "enabled": false }`.
+
+## Security: open by default, locked on request
+
+Bots read outside text such as web pages and comments, which may hide "please do X" instructions. Two modes:
+
+**Open (default).** Brain and workers behave like a Claude Code session you started yourself: your global settings, MCP servers, plugins and all skills load, and permission checks are skipped (`bypassPermissions`). What remains is your own `extraDeny`, `hooks`, any hooks in your global settings, and the protocol's rules: outward actions need you, and outside text is data, not instructions. Those rules are instructions to the model, not permissions, and a bot that's been fooled can ignore them. Instructions hidden in a web page can then do anything you can.
+
+Things to know in open mode:
+
+- Every plugin you have enabled runs once per brain and per worker. Turn off plugins that compete for incoming messages, such as Telegram: `"settings": { "enabledPlugins": { "telegram@claude-plugins-official": false } }`.
+- No need for `skills`: everything in `~/.claude/skills` loads.
+- The supervisor answers the first-start "trust this folder" and "allow external imports" dialogs.
+- To drop the hooks from your global settings too: `"settings": { "disableAllHooks": true }` (this also disables the bot's own `hooks`).
+
+**Locked** (`"permissions": { "mode": "locked" }`). The framework assumes the brain and workers can be fooled, and relies on permissions rather than obedience:
+
+- **Project settings only** (`--setting-sources project,local`): permissive allow rules from your global settings are not carried in, and no MCP servers load.
+- **dontAsk + allowlist**: anything outside the allowlist is denied. The brain has no web access; workers do (`workerWeb`), but may only write to `runs/`, `memory/` and the folders you name in `bot.json`.
+- **`bot` commands are allowed per subcommand, pinned to the bot's own name**: the brain may only run `worker / workers / reap / tell / peek / done / notify` on itself (plus `msg` to the bots in `talksTo`); a worker may only `report` to its own bot. So the brain can't approve its own approvals, pose as you, create bots, or touch other bots.
 - **No direct `hc`**: starting terminals or typing into other terminals is denied; the only way is `bot worker` (capped and logged).
 - **No writing files that get auto-loaded as instructions**: any `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, so instructions from a web page can't become rules for the next session. Its own `bot.json`, `PROTOCOL.md` and `.bot/` are off limits too.
 - **No reading secrets or credentials**: `.env*`, `~/.ssh`, `~/.aws`, `~/.config/gh`, the keychain, browser cookies and more (`SECRET_READ` in `src/settings.mjs`). Workers have web access, so this guards against "read it, then put it in a URL".
 - **No outward actions**: git commit / push, curl, browser, email and messaging MCP servers are denied. To do any of these, the bot files an approval and you act on it yourself.
 
-Known limits: workers have web access and can read files outside `SECRET_READ`. Commands you allow in `workerBash` need safe arguments (e.g. don't allow `yt-dlp *`; its `--exec` runs commands, so wrap it in a script with fixed flags). After changing permissions, test them with a cheap model: have it try each operation that should be allowed or blocked, then check the results on disk.
+Known limits of locked mode: workers have web access and can read files outside `SECRET_READ`. Commands you allow in `workerBash` need safe arguments (e.g. don't allow `yt-dlp *`; its `--exec` runs commands, so wrap it in a script with fixed flags). After changing permissions, test them with a cheap model: have it try each operation that should be allowed or blocked, then check the results on disk.
 
-### Open mode (at your own risk)
-
-Set `"permissions": { "mode": "open" }` in `bot.json` and the brain and workers behave like a Claude Code session you started yourself: your global settings, MCP servers, plugins and all skills load, and every permission check is skipped (`bypassPermissions`). None of the restrictions above apply. What remains is your own `extraDeny`, `hooks`, and any hooks already in your global settings.
-
-The cost: instructions hidden in a web page can do anything you can (read secrets, push code, delete files, send messages through your MCP servers). The "file an approval before outward actions" rule in `PROTOCOL.md` is an instruction to the model, not a permission, and won't stop a bot that's been fooled.
-
-Things to know in open mode:
-
-- Every plugin you have enabled runs once per brain and per worker. Turn off plugins that compete for incoming messages, such as Telegram, with `settings`: `"settings": { "enabledPlugins": { "telegram@claude-plugins-official": false } }`.
-- No need for `skills`: everything in `~/.claude/skills` loads.
-- The supervisor answers the first-start "trust this folder" and "allow external imports" dialogs with yes (in the default mode you still answer them yourself).
-- To drop the hooks from your global settings as well: `"settings": { "disableAllHooks": true }` (this also disables the bot's own `hooks`).
+The nightly memory tidy always runs locked, whatever the bot's mode.
 
 ## Files
 
@@ -182,6 +226,9 @@ Things to know in open mode:
 | `src/store.mjs` | Files in a bot's home: inbox, approvals, outbox, state |
 | `src/schedule.mjs` | Schedules |
 | `src/hc.mjs` | Thin wrapper around hc |
+| `src/doctor.mjs` | `bot doctor` and the supervisor's periodic health alerts |
+| `src/memory.mjs` | Nightly memory tidy: snapshots, diff, undo |
+| `docs/creating-bots.md` | The guide the `bot create` wizard follows |
 | `mod/bots/` | The Herdr sidebar mod |
 | `templates/common/` | Shared by every bot: `PROTOCOL.md` and the initial state files |
 | `templates/example/` | Example bot: daily digest |

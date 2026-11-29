@@ -282,4 +282,77 @@ test("PROTOCOL.md 从框架模板渲染，变量都替换掉", async () => {
   const t = renderProtocol("yt");
   assert.ok(!t.includes("{{"), "还有没替换的变量");
   assert.ok(t.includes(" msg yt ") && t.includes("和别的 bot 协作"));
+  assert.ok(t.includes("你只做三件事：拆解、编排、验收"));
+});
+
+test("bot.json 默认：权限全开、worker 上限 3、夜里整理记忆；写了 locked 就受限", async () => {
+  const { withDefaults } = await import("../src/store.mjs");
+  const d = withDefaults("x", {});
+  assert.equal(d.permissions.mode, "open");
+  assert.equal(d.workers.max, 3);
+  assert.deepEqual([d.memoryTidy.enabled, d.memoryTidy.at], [true, "03:00"]);
+  assert.equal(withDefaults("x", { permissions: { mode: "locked", workerWeb: false } }).permissions.mode, "locked");
+  assert.equal(withDefaults("x", { workers: { max: 5 } }).workers.max, 5);
+  const a = claudeArgv(d, "brain", { model: "opus", title: "t", prompt: "p" });
+  assert.equal(a[a.indexOf("--permission-mode") + 1], "bypassPermissions");
+});
+
+test("整理记忆的会话永远受限：只能改 memory/ 和 outbox/，不能跑命令、不能联网", async () => {
+  const { tidySettings } = await import("../src/settings.mjs");
+  const open = { ...cfg, permissions: { mode: "open" } };
+  const s = tidySettings(open).permissions;
+  assert.equal(s.defaultMode, "dontAsk");
+  for (const d of ["Bash", "WebSearch", "WebFetch", "Agent"]) assert.ok(s.deny.includes(d), d);
+  assert.ok(s.allow.every((r) => !/^(Edit|Write)\(/.test(r) || /\/(memory|outbox)\/\*\*\)$/.test(r)), "只许写 memory/ outbox/");
+  const a = claudeArgv(open, "tidy", { model: "sonnet", title: "t", prompt: "p" });
+  assert.equal(a[a.indexOf("--permission-mode") + 1], "dontAsk");
+  assert.ok(a.includes("--strict-mcp-config") && a[a.indexOf("--setting-sources") + 1] === "project,local");
+  assert.ok(a.some((x) => x.endsWith("tidy-settings.json")));
+});
+
+test("夜里整理记忆：过了时间、今天没整理过、上次之后有动静才跑；整理完闲下来半分钟就收", async () => {
+  const { tidyDue } = await import("../src/supervisor.mjs");
+  const c = { ...cfg, memoryTidy: { enabled: true, at: "03:00" } };
+  const night = at("2026-11-30T03:30:00");
+  assert.equal(tidyDue(c, {}, night - 3600000, at("2026-11-30T02:59:00")), false, "没到点");
+  assert.equal(tidyDue(c, {}, night - 3600000, night), true);
+  assert.equal(tidyDue(c, { lastTidyDate: "2026-11-30" }, night, night), false, "今天整理过");
+  assert.equal(tidyDue(c, { lastTidyMs: night - 1000 }, night - 2000, night), false, "上次之后没动静");
+  assert.equal(tidyDue({ ...c, memoryTidy: { enabled: false } }, {}, night, night), false);
+  const brain = { name: "bot-yt", status: "idle", state: "live" };
+  const first = decide({ cfg: c, rt: { brainStartedMs: night - 3600000 }, brain, brainInfo: { created_ms: night - 3600000 }, now: night, stateMtime: night - 60000 });
+  assert.ok(!types(first).includes("tidy"), "第一次见到只记基线");
+  const r = decide({ cfg: c, rt: { brainStartedMs: night - 3600000, lastTidyMs: night - 86400000, lastTidyDate: "2026-11-29" }, brain, brainInfo: { created_ms: night - 3600000 }, now: night, stateMtime: night - 60000 });
+  assert.ok(types(r).includes("tidy"));
+  assert.equal(r.rt.lastTidyDate, "2026-11-30");
+  const tidy = { name: "yt-memory-tidy", status: "done", state: "live" };
+  const r2 = decide({ cfg: c, rt: { ...r.rt, workerIdleSince: { "yt-memory-tidy": night - 40000 } }, brain, brainInfo: { created_ms: night - 3600000 }, workers: [tidy], now: night, stateMtime: night - 60000 });
+  assert.ok(r2.actions.some((x) => x.type === "reap" && x.worker.name === "yt-memory-tidy"));
+  assert.ok(!types(r2).includes("tidy"), "已经在整理就不再起");
+});
+
+test("doctor：登录快过期、卡在确认框、崩溃退避、事件没人处理都报出来", async () => {
+  const { authCheck, botChecks } = await import("../src/doctor.mjs");
+  const t = at("2026-12-01T12:00:00");
+  assert.equal(authCheck({ loggedIn: false }, t).level, "fail");
+  assert.equal(authCheck({ loggedIn: true, loginExpiresAt: "2026-12-10T00:00:00Z" }, t).level, "ok");
+  assert.equal(authCheck({ loggedIn: true, loginExpiresAt: "2026-12-03T00:00:00Z" }, t).level, "warn");
+  assert.equal(authCheck({ loggedIn: true, loginExpiresAt: "2026-12-01T20:00:00Z" }, t).level, "fail");
+  const ids = (args) => botChecks({ name: "yt", cfg, now: t, ...args }).map((x) => `${x.key}:${x.level}`);
+  assert.ok(ids({ brain: null }).includes("yt:brain:fail"));
+  assert.ok(ids({ brain: { status: null }, screen: "❯ No, exit\n  Yes, I trust this folder" }).includes("yt:dialog:fail"));
+  assert.ok(ids({ brain: null, rt: { backoffUntil: t + 60000 } }).includes("yt:backoff:fail"));
+  assert.ok(ids({ brain: { status: "idle" }, inbox: [{ f: "a.md", mtimeMs: t - 3600000 }] }).includes("yt:inbox:warn"));
+  assert.ok(ids({ brain: { status: "idle" }, approvals: [{ id: "x", status: "pending", createdMs: t - 3 * 86400000 }] }).includes("yt:approvals:warn"));
+  assert.deepEqual(ids({ brain: { status: "done" } }), ["yt:brain:ok"]);
+  assert.deepEqual(ids({ cfg: { ...cfg, enabled: false } }), ["yt:enabled:ok"]);
+});
+
+test("叫醒通知把收件箱文件名翻成人话", async () => {
+  const { describeEvent } = await import("../src/supervisor.mjs");
+  assert.equal(describeEvent("20261129-1933-worker-xr-script.md"), "worker xr-script 的回报（20261129-1933-worker-xr-script.md）");
+  assert.match(describeEvent("20261129-1848-bot-message-history.md"), /^bot history 发来的消息/);
+  assert.match(describeEvent("20261129-1249-user-message-2.md"), /^用户留言/);
+  assert.match(describeEvent("20261130-0900-schedule-daily-check.md"), /^定时任务 daily-check 到点/);
+  assert.match(describeEvent("20261129-1321-approved.md"), /^用户批了一条待批/);
 });

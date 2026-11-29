@@ -2,9 +2,16 @@
   "title": "每日简报",
   "avatar": "📰",
   "enabled": true,
-  "brain": { "model": "opus", "rotateHours": 24 },
-  "workers": { "max": 2, "model": "sonnet", "reapIdleMinutes": 120 },
-  "skills": [],
+  "brain": {
+    "model": "opus",
+    "effort": "medium",
+    "rotateHours": 24
+  },
+  "workers": {
+    "max": 3,
+    "model": "sonnet",
+    "reapIdleMinutes": 120
+  },
   "schedule": [
     {
       "id": "daily-digest",
@@ -13,11 +20,8 @@
     }
   ],
   "permissions": {
-    "brainWritable": [],
-    "workerWritable": [],
-    "workerWeb": true,
-    "workerBash": [],
-    "extraDeny": []
+    "mode": "open"
   },
-  "hooks": {}
+  "hooks": {},
+  "settings": {}
 }

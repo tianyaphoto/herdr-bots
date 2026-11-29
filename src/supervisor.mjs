@@ -9,6 +9,7 @@ import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVI
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
+import { startTidy } from "./memory.mjs";
 
 const MIN = 60000;
 const IDLE = new Set(["idle", "done"]);
@@ -25,7 +26,24 @@ export const BACKOFF_MS = 15 * MIN;
  *     workers(这个 bot 的 worker，hc ls 记录), inbox(待处理事件文件名), now
  * out: { actions, rt }
  */
-export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now }) {
+const localDate = (ms) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+/** 该不该整理记忆：过了每天的整理时间、今天还没整理过、上次整理之后 STATE.md 有新动静（没事的日子不花钱）。 */
+export function tidyDue(cfg, rt, stateMtime, now) {
+  const t = cfg.memoryTidy;
+  if (!t || t.enabled === false || !stateMtime) return false;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t.at ?? "03:00");
+  if (!m) return false;
+  const d = new Date(now);
+  if (d.getHours() * 60 + d.getMinutes() < Number(m[1]) * 60 + Number(m[2])) return false;
+  if (rt.lastTidyDate === localDate(now)) return false;
+  return stateMtime > (rt.lastTidyMs ?? 0);
+}
+
+export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0 }) {
   const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, starts: [], ...structuredClone(prev) };
   const actions = [];
   const title = cfg.title || cfg.name;
@@ -107,7 +125,19 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
   rt.announced = rt.announced.filter((f) => inbox.includes(f));
 
-  // ---- 闲了太久的 worker：收掉 ----
+  // ---- 夜里整理记忆（不叫醒大脑，单独起一个只能改 memory/ 的会话）----
+  const tidyName = `${cfg.name}-memory-tidy`;
+  if (rt.lastTidyMs == null) {
+    // 第一次见到这个 bot（新建的，或刚升级）：只记基线，从下一个夜里开始整理
+    rt.lastTidyMs = now;
+    rt.lastTidyDate = localDate(now);
+  } else if (tidyDue(cfg, rt, stateMtime, now) && !workers.some((w) => w.name === tidyName && w.state !== "finished")) {
+    rt.lastTidyDate = localDate(now);
+    rt.lastTidyMs = now;
+    actions.push({ type: "tidy" });
+  }
+
+  // ---- 闲了太久的 worker：收掉（整理记忆的会话写完报告闲下来半分钟就收）----
   const seen = new Set();
   for (const w of workers) {
     seen.add(w.name);
@@ -117,7 +147,8 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
     }
     if (IDLE.has(w.status)) {
       rt.workerIdleSince[w.name] ??= now;
-      if (now - rt.workerIdleSince[w.name] > cfg.workers.reapIdleMinutes * MIN) actions.push({ type: "reap", worker: w, reason: `空闲超过 ${cfg.workers.reapIdleMinutes} 分钟` });
+      const limit = w.name === tidyName ? 0.5 * MIN : cfg.workers.reapIdleMinutes * MIN;
+      if (now - rt.workerIdleSince[w.name] > limit) actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? "记忆整理做完了" : `空闲超过 ${cfg.workers.reapIdleMinutes} 分钟` });
     } else delete rt.workerIdleSince[w.name];
   }
   for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
@@ -134,7 +165,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
 
 // ---------------- 执行 ----------------
 
-function notifyMac(title, body) {
+export function notifyMac(title, body) {
   try {
     const q = (s) => JSON.stringify(String(s));
     execFileSync("/usr/bin/osascript", ["-e", `display notification ${q(body)} with title ${q(title)} sound name "Glass"`], { timeout: 5000 });
@@ -178,8 +209,25 @@ export function writeSettings(cfg) {
 
 const randomId = (p) => p + crypto.randomBytes(16).toString("hex");
 
+/** 收件箱文件名（YYYYMMDD-HHMM-<kind>.md）→ 一句人话，文件名放括号里方便大脑去读。 */
+export function describeEvent(file) {
+  const kind = file.replace(/\.md$/, "").replace(/^\d{8}-\d{4}-/, "").replace(/-\d+$/, "");
+  const m = (re) => kind.match(re)?.[1];
+  const what =
+    kind === "user-message" ? "用户留言"
+    : kind === "approved" ? "用户批了一条待批"
+    : kind === "rejected" ? "用户拒了一条待批"
+    : m(/^worker-(.+)$/) ? `worker ${m(/^worker-(.+)$/)} 的回报`
+    : m(/^bot-message-(.+)$/) ? `bot ${m(/^bot-message-(.+)$/)} 发来的消息`
+    : m(/^schedule-(.+)$/) ? `定时任务 ${m(/^schedule-(.+)$/)} 到点`
+    : kind;
+  return `${what}（${file}）`;
+}
+
+// 守护进程只能以“用户输入”的身份把话发进 Claude Code，手机上会显示成用户的气泡。
+// 所以开头写明是谁发的、为什么发，原因要写准（不是用户做的事别写成用户），短到一眼看完。
 function bootPrompt(cfg, reason) {
-  return `[bot-supervisor] 你是 bot「${cfg.title || cfg.name}」的大脑，刚刚启动（${reason}）。按 PROTOCOL.md「启动时」一节做：读 HANDOVER.md、STATE.md 最后 30 行和 inbox/ 里的事件，处理完更新 NOW.md 和 HANDOVER.md，然后停下等下一次唤醒。`;
+  return `[bot-supervisor] ⚙️ 这不是用户的话，是守护进程的启动通知。「${cfg.title || cfg.name}」开了新会话，原因：${reason}。按 PROTOCOL.md「启动时」接上工作，接完停下等下一次唤醒。`;
 }
 
 function startBrain(cfg, rt, reason) {
@@ -199,11 +247,16 @@ function startBrain(cfg, rt, reason) {
 
 function renameSpace(cfg, rt) {
   const title = cfg.title || cfg.name;
-  if (!rt.spaceId || rt.spaceNamed === title) return;
+  if (!rt.spaceId) return;
+  // 改名命令报成功不等于真改了（空间 id 被 Herdr 换掉时会落空）：每 5 分钟对一次 Herdr 里的真实名字
+  if (rt.spaceNamed === title && Date.now() - (rt.spaceCheckedMs ?? 0) < 5 * MIN) return;
   try {
     const app = [path.join(HOME, ".local/bin/herdr-app"), "/opt/homebrew/bin/herdr-app"].find((p) => fs.existsSync(p)) || "herdr-app";
-    execFileSync(app, ["do", "space.rename", "--id", rt.spaceId, "--name", title], { timeout: 5000, stdio: "ignore" });
+    const spaces = JSON.parse(execFileSync(app, ["ls"], { timeout: 5000, encoding: "utf8" })).spaces ?? [];
+    const current = spaces.find((sp) => sp.id === rt.spaceId)?.name;
+    if (current !== undefined && current !== title) execFileSync(app, ["do", "space.rename", "--id", rt.spaceId, "--name", title], { timeout: 5000, stdio: "ignore" });
     rt.spaceNamed = title;
+    rt.spaceCheckedMs = Date.now();
   } catch {} // Herdr 窗口没开就下次再试
 }
 
@@ -226,8 +279,8 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           store.log(name, `kill brain: ${a.reason}`);
           break;
         case "wake": {
-          const list = a.files.slice(0, 6).join("、") + (a.files.length > 6 ? ` 等 ${a.files.length} 个` : "");
-          hc.send(brain.address, `[bot-supervisor] inbox/ 有 ${a.files.length} 个待处理事件（新的 ${a.fresh.length} 个）：${list}。按 PROTOCOL.md「被叫醒时」处理。`);
+          const list = a.files.slice(0, 6).map(describeEvent).join("、") + (a.files.length > 6 ? ` 等 ${a.files.length} 件` : "");
+          hc.send(brain.address, `[bot-supervisor] ⚙️ 守护进程通知：收件箱有 ${a.files.length} 件事待处理（新的 ${a.fresh.length} 件）：${list}。按 PROTOCOL.md「被叫醒时」处理。`);
           store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
           break;
         }
@@ -235,6 +288,9 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           notifyMac(a.title, a.body);
           rt.alerts = [{ at: Date.now(), title: a.title, body: a.body }, ...(rt.alerts ?? [])].slice(0, 5);
           store.log(name, `notify ${a.title}`);
+          break;
+        case "tidy":
+          startTidy(cfg);
           break;
         case "reap": {
           // 动手前再确认一次标签：只收自己 bot 的 worker
@@ -340,7 +396,11 @@ export function tickBot(name, terminals, now = Date.now()) {
   const brainInfo = brain ? hc.get(brain.address) : null;
   const inbox = store.inboxItems(name);
   const prev = store.loadRuntime(name);
-  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now });
+  let stateMtime = 0;
+  try {
+    stateMtime = fs.statSync(path.join(botDir(name), "STATE.md")).mtimeMs;
+  } catch {}
+  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime });
   apply(cfg, rt, actions, { brain });
   if (brain && !brain.status && isOpen(cfg)) {
     try {
@@ -354,8 +414,24 @@ export function tickBot(name, terminals, now = Date.now()) {
   return actions;
 }
 
+// bot memory-tidy：现在就整理一次，并记成“今天整理过”，夜里不再重复跑。
+export function tidyNow(name) {
+  const unlock = lock();
+  if (!unlock) throw new Error("守护进程正在对账，过几秒再试");
+  try {
+    const cfg = store.loadConfig(name);
+    const rt = store.loadRuntime(name);
+    rt.lastTidyMs = Date.now();
+    rt.lastTidyDate = localDate(rt.lastTidyMs);
+    store.saveRuntime(name, rt);
+    return startTidy(cfg);
+  } finally {
+    unlock();
+  }
+}
+
 // 改了 bot.json / CLAUDE.md / 技能后用：只换大脑（worker 不随大脑结束），新大脑读新配置。
-export function restartBrain(name, { force = false } = {}) {
+export function restartBrain(name, { force = false, reason = "配置改了，重启让它生效" } = {}) {
   const unlock = lock();
   if (!unlock) throw new Error("守护进程正在对账，过几秒再试");
   try {
@@ -363,7 +439,7 @@ export function restartBrain(name, { force = false } = {}) {
     if (brain) {
       if (brain.status === "working" && !force) throw new Error(`大脑 ${brain.address} 正在干活。等它停下再重启，或者加 --force（这一轮会断掉，worker 不受影响）`);
       const rt = store.loadRuntime(name);
-      rt.restartReason = "用户改了配置，要求重启";
+      rt.restartReason = reason;
       store.saveRuntime(name, rt);
       hc.killAndRemove(brain.address);
     }

@@ -4,8 +4,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
-import { BOTS_HOME, REPO, HOME, CLI, NODE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf } from "./paths.mjs";
-import { tick, heartbeat, writeSettings, restartBrain } from "./supervisor.mjs";
+import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf } from "./paths.mjs";
+import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow } from "./supervisor.mjs";
+import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
+import * as memory from "./memory.mjs";
+import { spawnSync } from "node:child_process";
 import { claudeArgv, EFFORTS, messageBlocked } from "./settings.mjs";
 
 const HELP = `bot — Herdr 里常驻的 Claude Code bot
@@ -14,7 +17,12 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot status <bot>                 一个 bot 的详细状态
   bot new <bot> [--template example]  从模板建一个 bot（~/bots/<bot>/）；模板在 templates/ 或 ~/bots/.templates/
   bot start <bot> | stop <bot>     启用 / 停用（停用会结束它的 brain 和 worker）
-  bot restart <bot> [--force]      只换大脑，让改过的 bot.json / CLAUDE.md / 技能生效（worker 不受影响）
+  bot restart <bot> [--force] [--reason 话]  只换大脑，让改过的 bot.json / CLAUDE.md / 技能生效（worker 不受影响）；--reason 写进启动通知
+  bot create [名字] [描述…]        建 bot 向导：问清楚、写好人设和配置、建好、启动、确认它在干活
+  bot doctor                       体检：登录、守护进程、每个 bot 卡没卡住（守护进程每 30 分钟也跑一次，出事弹通知）
+  bot memory-diff <bot> [快照]     看夜间整理改了记忆的哪些地方
+  bot memory-undo <bot> [快照]     撤销一次整理，换回快照
+  bot memory-tidy <bot>            现在就整理一次记忆（平时每天夜里自动跑）
   bot msg <自己> <对方> <话…>      bot 之间发消息（进对方收件箱，标成来自 bot，不算用户的话）
   bot send <bot> <话…>             给 bot 留一条消息（进 inbox，守护进程叫醒它）
   bot approve <bot> <id> [--note 话] | reject <bot> <id> [--note 话]
@@ -131,6 +139,22 @@ function newBot(name, template = "example") {
   for (const d of ["inbox/done", "outbox", "approvals", "runs", "memory", ".bot"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
   writeSettings(store.loadConfig(name));
   console.log(`建好了：${dir}\n下一步：bot start ${name}（或先看看 ${dir}/bot.json）`);
+}
+
+// 建 bot 向导：在当前终端起一个 Claude Code 会话，按 docs/creating-bots.md 问清楚、写好模板、建好、启动、确认在干活。
+function createBot(name, desc) {
+  if (name && !BOT_RE.test(name)) fail(`名字只能用小写字母开头、小写字母和数字，最多 20 个字符：${name}`, 2);
+  if (name && fs.existsSync(botDir(name))) fail(`已经有叫 ${name} 的 bot 了：${botDir(name)}`, 2);
+  const guide = path.join(REPO, "docs", "creating-bots.md");
+  const prompt = [
+    `You are the herdr-bots bot-creation wizard. Read ${guide} in full first and follow it step by step. Talk to the user in the language they use.`,
+    name ? `The user wants the bot to be called: ${name}.` : "",
+    desc ? `What the user wants the bot to do: ${desc}` : "The user hasn't said what the bot should do yet; start by asking.",
+  ].filter(Boolean).join("\n");
+  fs.mkdirSync(BOTS_HOME, { recursive: true });
+  // 在用户当前目录起（多半已被 Claude Code 信任过，不会弹“信任这个文件夹”）；模板和 bot 用绝对路径写进 BOTS_HOME。
+  const r = spawnSync(CLAUDE, ["--permission-mode", "bypassPermissions", "--add-dir", REPO, "--add-dir", BOTS_HOME, "-n", "bot create", prompt], { stdio: "inherit", cwd: process.cwd() });
+  process.exitCode = r.status ?? 1;
 }
 
 function startWorker(bot, task, opt) {
@@ -281,7 +305,18 @@ async function supervise(intervalSec) {
     } catch {}
   }
   console.log(`bots 守护进程启动，每 ${intervalSec} 秒对账一次。Ctrl+C 停。`);
+  let lastDoctor = 0;
   for (;;) {
+    // 每 30 分钟体检一次，新问题弹通知（同一个问题一天只提醒一次）
+    if (Date.now() - lastDoctor > 30 * 60000) {
+      lastDoctor = Date.now();
+      try {
+        const bad = doctorAlerts(notifyMac).filter((r) => r.level !== "ok");
+        if (bad.length) console.log(new Date().toLocaleTimeString(), "体检：", bad.map((r) => r.msg).join("；"));
+      } catch (e) {
+        console.error("体检失败：", e.message);
+      }
+    }
     let r = {};
     try {
       r = tick();
@@ -312,13 +347,35 @@ export async function main(argv) {
       newBot(need(pos[0], "bot 名字"), opt.template || "example");
       break;
     case "restart":
-      console.log(JSON.stringify(restartBrain(mustExist(pos[0]), { force: opt.force === true })));
+      console.log(JSON.stringify(restartBrain(mustExist(pos[0]), { force: opt.force === true, reason: typeof opt.reason === "string" ? opt.reason : undefined })));
       break;
     case "start":
     case "stop":
       store.saveConfigField(mustExist(pos[0]), "enabled", cmd === "start");
       console.log(JSON.stringify(tick(pos[0])));
       break;
+    case "doctor": {
+      const results = runDoctor();
+      console.log(formatDoctor(results));
+      if (results.some((r) => r.level === "fail")) process.exitCode = 1;
+      break;
+    }
+    case "create":
+      createBot(pos[0], pos.slice(1).join(" "));
+      break;
+    case "memory-tidy":
+      console.log(`开始整理记忆，快照 ${tidyNow(mustExist(pos[0]))}。做完会在 outbox/ 写一份报告。`);
+      break;
+    case "memory-diff": {
+      const { id, text } = memory.diff(mustExist(pos[0]), pos[1]);
+      console.log(text ? `快照 ${id} → 现在的 memory/：\n\n${text}` : `快照 ${id} 和现在的 memory/ 一样。`);
+      break;
+    }
+    case "memory-undo": {
+      const r = memory.undo(mustExist(pos[0]), pos[1]);
+      console.log(`memory/ 换回了快照 ${r.restored}。换之前的样子存成了快照 ${r.saved}（反悔就 bot memory-undo ${pos[0]} ${r.saved}）。`);
+      break;
+    }
     case "msg": {
       const [from, to] = [mustExist(pos[0]), mustExist(pos[1])];
       const text = need(pos.slice(2).join(" "), "要说的话");
