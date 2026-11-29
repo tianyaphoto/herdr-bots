@@ -8,6 +8,7 @@ import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_F
 import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
+import { onPre, onPost } from "./guard.mjs";
 import { spawnSync } from "node:child_process";
 import { claudeArgv, EFFORTS, messageBlocked } from "./settings.mjs";
 
@@ -351,9 +352,27 @@ export async function main(argv) {
       break;
     case "start":
     case "stop":
+      if (cmd === "start" && store.loadConfig(mustExist(pos[0])).enabled === false) {
+        const rt = store.loadRuntime(pos[0]);
+        rt.restartReason = "用户重新启用了这个 bot"; // 启动通知里写准原因（也不算崩溃）
+        store.saveRuntime(pos[0], rt);
+      }
       store.saveConfigField(mustExist(pos[0]), "enabled", cmd === "start");
       console.log(JSON.stringify(tick(pos[0])));
       break;
+    case "guard": {
+      // Claude Code 钩子入口：stdin 是钩子事件 JSON，stdout 是钩子的答复。任何错误都放行，绝不卡住会话。
+      try {
+        const [phase, bot] = pos;
+        const ev = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+        const g = store.loadConfig(bot).guardrails;
+        const out = phase === "pre" ? onPre(bot, ev, g) : phase === "post" ? onPost(bot, ev, g) : null;
+        if (out) process.stdout.write(JSON.stringify(out));
+      } catch (e) {
+        process.stderr.write(`bot guard: ${e.message}\n`);
+      }
+      break;
+    }
     case "doctor": {
       const results = runDoctor();
       console.log(formatDoctor(results));

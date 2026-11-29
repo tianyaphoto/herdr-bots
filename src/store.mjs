@@ -43,6 +43,7 @@ export function withDefaults(name, cfg) {
     workers: { max: 3, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers },
     permissions: { mode: "open", ...cfg.permissions },
     memoryTidy: { enabled: true, at: "03:00", model: "sonnet", ...cfg.memoryTidy },
+    guardrails: { enabled: true, scan: "always", model: "haiku", gate: true, allowTools: [], ...cfg.guardrails },
   };
 }
 

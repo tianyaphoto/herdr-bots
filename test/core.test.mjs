@@ -146,14 +146,22 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
   }
 });
 
-test("框架不带钩子，钩子和额外禁令来自 bot.json；默认不许读密钥和登录凭据", () => {
+test("钩子 = 护栏（默认开）+ bot.json 的 hooks；关掉护栏就只剩自己的；默认不许读密钥和登录凭据", () => {
   const plain = brainSettings({ ...cfg, permissions: {} });
-  assert.equal(plain.hooks, undefined);
+  assert.ok(plain.hooks.PreToolUse[0].hooks[0].command.endsWith(`guard pre ${cfg.name}`));
+  assert.ok(plain.hooks.PostToolUse[0].hooks[0].command.endsWith(`guard post ${cfg.name}`));
   for (const f of ["~/.ssh/**", "~/.aws/**", "**/.env*", "~/.claude.json"]) assert.ok(plain.permissions.deny.includes(`Read(${f})`), f);
-  const hooks = { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] };
-  const c = { ...cfg, hooks, permissions: { extraDeny: ["Edit(~/notes/**)"] } };
-  assert.deepEqual(brainSettings(c).hooks, hooks);
-  assert.deepEqual(workerSettings(c).hooks, hooks);
+  const own = { matcher: "Bash", hooks: [{ type: "command", command: "x" }] };
+  const c = { ...cfg, hooks: { PreToolUse: [own] }, permissions: { extraDeny: ["Edit(~/notes/**)"] } };
+  for (const s of [brainSettings(c), workerSettings(c)]) {
+    assert.equal(s.hooks.PreToolUse.length, 2, "护栏 + 自己的");
+    assert.deepEqual(s.hooks.PreToolUse[1], own);
+  }
+  const off = { ...c, guardrails: { enabled: false } };
+  assert.deepEqual(brainSettings(off).hooks, { PreToolUse: [own] });
+  assert.equal(brainSettings({ ...cfg, guardrails: { enabled: false } }).hooks, undefined);
+  const open = brainSettings({ ...cfg, permissions: { mode: "open" } });
+  assert.ok(open.hooks.PreToolUse, "全开模式也挂护栏");
   assert.ok(brainSettings(c).permissions.deny.includes("Edit(~/notes/**)") && workerSettings(c).permissions.deny.includes("Edit(~/notes/**)"));
 });
 

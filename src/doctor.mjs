@@ -9,6 +9,7 @@ import { EFFORTS } from "./settings.mjs";
 import { dueEvents } from "./schedule.mjs";
 import * as store from "./store.mjs";
 import * as hc from "./hc.mjs";
+import { recentGuardEvents } from "./guard.mjs";
 
 const DAY = 86400000;
 const DOCTOR_FILE = path.join(BOTS_HOME, ".doctor.json");
@@ -32,7 +33,7 @@ export function authCheck(auth, now = Date.now()) {
 }
 
 /** 一个 bot 的检查。输入都是读好的数据，方便单测。 */
-export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], approvals = [], workers = [], now = Date.now() }) {
+export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], approvals = [], workers = [], guard = [], now = Date.now() }) {
   const out = [];
   const k = (s) => `${name}:${s}`;
   if (!cfg) return [bad(k("config"), `${name}：bot.json 读不出来`, `看看 ${path.join(botDir(name), "bot.json")} 是不是坏了`)];
@@ -58,6 +59,10 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
   const max = cfg.workers?.max ?? 3;
   if (workers.length > max) out.push(warn(k("workers"), `${label}：${workers.length} 个 worker 在跑，超过上限 ${max}`, `bot workers ${name} 看看是哪些`));
   for (const a of (rt.alerts ?? []).filter((x) => now - x.at < DAY)) out.push(warn(k(`alert-${a.at}`), `${label}：${a.title}`, a.body));
+  if (cfg.guardrails?.enabled !== false && cfg.settings?.disableAllHooks) out.push(warn(k("guard-off"), `${label}：护栏没生效，bot.json 的 settings.disableAllHooks 把它也关了`, "去掉 disableAllHooks（全局钩子会一起回来），或者明确写 guardrails.enabled: false"));
+  const flags = guard.filter((e) => e.event === "flag");
+  const denies = guard.filter((e) => e.event === "deny");
+  if (flags.length || denies.length) out.push(warn(k("guard"), `${label}：护栏 24 小时内查出 ${flags.length} 次疑似注入、拦下 ${denies.length} 个动作${flags[0] ? `（如：${flags[0].source}：${flags[0].summary}）` : denies[0] ? `（如：${denies[0].why}：${denies[0].action}）` : ""}`, `详情看 ${internal(name, "guard.jsonl")}`));
   return out;
 }
 
@@ -123,7 +128,7 @@ export function runDoctor({ fromSupervisor = false } = {}) {
     const inbox = store.inboxItems(name).map((f) => ({ f, mtimeMs: fs.statSync(path.join(inboxDir, f)).mtimeMs }));
     const approvals = store.approvals(name).map((a) => ({ id: a.id, status: a.status, createdMs: a.meta.created ? Date.parse(a.meta.created.replace(" ", "T")) : fs.statSync(a.file).mtimeMs }));
     const workers = terminals.filter((t) => t.name?.startsWith(`${name}-`) && !t.name.endsWith("-memory-tidy"));
-    out.push(...botChecks({ name, cfg, rt: store.loadRuntime(name), brain, screen, inbox, approvals, workers, now }));
+    out.push(...botChecks({ name, cfg, rt: store.loadRuntime(name), brain, screen, inbox, approvals, workers, guard: recentGuardEvents(name, DAY, now), now }));
   }
   return out;
 }

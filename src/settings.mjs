@@ -5,6 +5,7 @@
 // 例外：bot.json 写 "permissions": { "mode": "open" } 就不设边界，见 isOpen。
 import path from "node:path";
 import { CLI, CLAUDE, HOME, botDir, internal, expandHome } from "./paths.mjs";
+import { guardHooks } from "./guard.mjs";
 
 // Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
 export const fp = (p) => {
@@ -72,7 +73,14 @@ function commonDeny(cfg) {
 }
 
 // bot.json 的 hooks 原样放进 Claude Code 设置（格式同 settings.json 的 hooks）。框架自己不带钩子。
-const hooksOf = (cfg) => (cfg.hooks && Object.keys(cfg.hooks).length ? { hooks: cfg.hooks } : {});
+// 钩子 = 护栏（默认开，guardrails.enabled: false 关掉）+ bot.json 自己写的 hooks，同一个事件的放在一起。
+export const guardOn = (cfg) => cfg.guardrails?.enabled !== false;
+const hooksOf = (cfg) => {
+  const merged = {};
+  for (const src of [guardOn(cfg) ? guardHooks(cfg.name) : {}, cfg.hooks ?? {}])
+    for (const [event, list] of Object.entries(src)) merged[event] = [...(merged[event] ?? []), ...list];
+  return Object.keys(merged).length ? { hooks: merged } : {};
+};
 
 // find（-exec）、rg（--pre）能执行任意命令，不放；找文件用 Glob / Grep 工具。
 const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "grep *", "test *", "du *", "jq *", "mkdir *"];
