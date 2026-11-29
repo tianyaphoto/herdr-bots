@@ -1,0 +1,195 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
+import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
+import { brainSettings, workerSettings, claudeArgv } from "../src/settings.mjs";
+
+const at = (s) => new Date(s).getTime();
+const MIN = 60000;
+
+test("日程写法", () => {
+  assert.deepEqual(parseWhen("daily 10:30"), { kind: "daily", h: 10, min: 30 });
+  assert.deepEqual(parseWhen("weekly mon 09:30"), { kind: "weekly", dow: 1, h: 9, min: 30 });
+  assert.deepEqual(parseWhen("every 6h"), { kind: "every", ms: 6 * 3600000 });
+  assert.throws(() => parseWhen("周一早上"));
+});
+
+test("最近一次应触发时间", () => {
+  // 2026-11-30 是周一
+  assert.equal(lastOccurrence(parseWhen("weekly mon 09:30"), at("2026-11-30T09:29:00")), at("2026-11-23T09:30:00"));
+  assert.equal(lastOccurrence(parseWhen("weekly mon 09:30"), at("2026-11-30T09:30:00")), at("2026-11-30T09:30:00"));
+  assert.equal(lastOccurrence(parseWhen("daily 10:30"), at("2026-11-30T08:00:00")), at("2026-11-29T10:30:00"));
+});
+
+test("第一次见到只记基线；到点触发一次；睡过头补一次", () => {
+  const sched = [{ id: "w", when: "weekly mon 09:30" }];
+  const t0 = at("2026-11-29T12:00:00");
+  let r = dueEvents(sched, {}, t0);
+  assert.equal(r.due.length, 0);
+  assert.equal(r.fired.w, t0);
+  r = dueEvents(sched, r.fired, at("2026-11-30T09:31:00"));
+  assert.equal(r.due.length, 1);
+  r = dueEvents(sched, r.fired, at("2026-11-30T09:45:00"));
+  assert.equal(r.due.length, 0, "同一次不重复触发");
+  // 睡了两周，醒来只补一次
+  r = dueEvents(sched, { w: at("2026-11-30T09:31:00") }, at("2026-12-15T08:00:00"));
+  assert.equal(r.due.length, 1);
+});
+
+const cfg = { name: "yt", title: "YT", enabled: true, schedule: [], brain: { model: "opus", rotateHours: 24 }, workers: { max: 2, model: "sonnet", reapIdleMinutes: 120 } };
+const types = (r) => r.actions.map((a) => a.type);
+const now = at("2026-11-30T12:00:00");
+
+test("brain 不在就拉起，记下启动时间和已告知的事件", () => {
+  const r = decide({ cfg, rt: {}, brain: null, inbox: ["a.md"], now });
+  assert.deepEqual(types(r), ["start"]);
+  assert.equal(r.rt.brainStartedMs, now);
+  assert.deepEqual(r.rt.announced, ["a.md"]);
+});
+
+test("反复崩溃就退避并通知，退避期间不拉起", () => {
+  const rt = { starts: Array.from({ length: CRASH_LIMIT }, (_, i) => now - i * MIN) };
+  const r = decide({ cfg, rt, brain: null, now });
+  assert.deepEqual(types(r), ["notify"]);
+  assert.ok(r.rt.backoffUntil > now);
+  const r2 = decide({ cfg, rt: r.rt, brain: null, now: now + MIN });
+  assert.deepEqual(types(r2), []);
+});
+
+test("停用时结束 brain，日程只推进基线不触发", () => {
+  const c = { ...cfg, enabled: false, schedule: [{ id: "d", when: "daily 10:00" }] };
+  const r = decide({ cfg: c, rt: { lastFired: { d: now - 3 * 86400000 } }, brain: { address: "t9", status: "idle" }, now });
+  assert.deepEqual(types(r), ["kill-brain"]);
+  assert.equal(r.rt.lastFired.d, now);
+});
+
+test("有新事件、brain 闲着才叫醒；忙的时候不打扰；刚启动不打扰", () => {
+  const rt = { brainStartedMs: now - 10 * MIN, announced: ["a.md"], lastWakeMs: now - MIN };
+  assert.deepEqual(types(decide({ cfg, rt, brain: { address: "t9", status: "idle" }, inbox: ["a.md", "b.md"], now })), ["wake"]);
+  assert.deepEqual(types(decide({ cfg, rt, brain: { address: "t9", status: "working" }, inbox: ["a.md", "b.md"], now })), []);
+  assert.deepEqual(types(decide({ cfg, rt: { ...rt, brainStartedMs: now - BOOT_GRACE_MS / 2 }, brain: { address: "t9", status: "idle" }, inbox: ["a.md", "b.md"], now })), []);
+  // 旧事件没处理：30 分钟后再提醒一次
+  assert.deepEqual(types(decide({ cfg, rt, brain: { address: "t9", status: "done" }, inbox: ["a.md"], now })), []);
+  assert.deepEqual(types(decide({ cfg, rt: { ...rt, lastWakeMs: now - WAKE_REMIND_MS - 1 }, brain: { address: "t9", status: "done" }, inbox: ["a.md"], now })), ["wake"]);
+});
+
+test("卡在批准框只通知一次，不重复", () => {
+  const rt = { brainStartedMs: now - 10 * MIN };
+  const brain = { address: "t9", name: "bot-yt", status: "blocked", turn: 3 };
+  const r = decide({ cfg, rt, brain, now });
+  assert.deepEqual(types(r), ["notify"]);
+  assert.deepEqual(types(decide({ cfg, rt: r.rt, brain, now: now + MIN })), []);
+});
+
+test("worker 闲置超时被收掉，退出的也收掉", () => {
+  const rt = { brainStartedMs: now - 10 * MIN, workerIdleSince: { "yt-a": now - 121 * MIN } };
+  const workers = [
+    { name: "yt-a", address: "t10", status: "idle", state: "live" },
+    { name: "yt-b", address: "t11", status: "working", state: "live" },
+    { name: "yt-c", address: "t12", state: "finished" },
+  ];
+  const r = decide({ cfg, rt, brain: { address: "t9", status: "working" }, workers, now });
+  assert.deepEqual(r.actions.filter((a) => a.type === "reap").map((a) => a.worker.name).sort(), ["yt-a", "yt-c"]);
+});
+
+test("会话跑满 rotateHours 且闲着、没事件、没 worker 在忙：换新会话", () => {
+  const rt = { brainStartedMs: now - 25 * 3600000 };
+  const r = decide({ cfg, rt, brain: { address: "t9", status: "idle" }, now });
+  assert.deepEqual(types(r), ["kill-brain"]);
+  assert.equal(r.rt.rotating, true);
+  assert.deepEqual(types(decide({ cfg, rt, brain: { address: "t9", status: "idle" }, workers: [{ name: "yt-a", status: "working", state: "live" }], now })), []);
+  const next = decide({ cfg, rt: r.rt, brain: null, now: now + MIN });
+  assert.equal(next.actions[0].reason, "定期换新会话");
+});
+
+test("Herdr 换掉的空间 id 跟着记", () => {
+  const r = decide({ cfg, rt: { spaceId: "spMine", spaceNamed: "YT" }, brain: { address: "t9", status: "working" }, brainInfo: { labels: { "herdr.space": "spHerdr", "herdr.tab": "tbX" } }, now });
+  assert.equal(r.rt.spaceId, "spHerdr");
+  assert.equal(r.rt.spaceNamed, null);
+  assert.equal(r.rt.tabId, "tbX");
+});
+
+test("权限：dontAsk；brain 不能上网、不能 commit、不能改自己的规矩；worker 不能再派 worker", () => {
+  const c = { ...cfg, permissions: { brainWritable: ["~/x/pool.md", "~/x/reviews"], workerBash: ["python3 ~/s.py *"] } };
+  const b = brainSettings(c).permissions;
+  assert.equal(b.defaultMode, "dontAsk");
+  assert.ok(b.deny.includes("WebSearch") && b.deny.includes("Bash(git commit*)") && b.deny.includes("Agent"));
+  assert.ok(b.deny.some((d) => d.endsWith("/yt/bot.json)")));
+  assert.ok(b.allow.some((a) => a.endsWith("/x/pool.md)")), "带扩展名的只放行这一个文件");
+  assert.ok(b.allow.some((a) => a.endsWith("/x/reviews/**)")));
+  // 单个 / 开头在 Claude Code 里是“相对设置文件”：文件规则一律 ~/ 或 // 开头
+  for (const r of [...b.allow, ...b.deny]) if (/^(Edit|Write)\(\//.test(r)) assert.ok(r.startsWith("Edit(//") || r.startsWith("Write(//"), r);
+  assert.ok(b.allow.includes("Edit(~/x/pool.md)"));
+  const w = workerSettings(c).permissions;
+  assert.ok(w.allow.includes("WebSearch"));
+  assert.ok(w.allow.includes("Bash(python3 ~/s.py *)") && w.allow.some((a) => /Bash\(python3 \/.+\/s\.py \*\)/.test(a)), "~ 和绝对路径两种都放行");
+});
+
+test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和名字；不许 hc、find、rg；不许写会被自动加载的指令文件", () => {
+  const c = { ...cfg, permissions: { brainWritable: ["~/x/pool.md", "~/x/reviews"], workerWritable: ["~/x/reviews"] } };
+  const b = brainSettings(c).permissions;
+  const w = workerSettings(c).permissions;
+  const botRules = (list) => list.filter((a) => a.includes("/bin/bot"));
+  // brain：只有 worker/workers/reap/tell/peek/done/notify，且第二个词必须是自己的名字
+  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify) yt( \*)?\)$/, r);
+  assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|new|start|stop|install|report) /.test(r)));
+  // worker：只能 report 给自己的 bot
+  assert.deepEqual(botRules(w.allow), [w.allow.find((a) => a.includes("/bin/bot report yt *"))]);
+  for (const s of [b, w]) {
+    assert.ok(s.deny.includes("Bash(hc *)"));
+    assert.ok(!s.allow.some((a) => /^Bash\((find|rg|hc|mv|yt-dlp) /.test(a)), "能执行命令或越界写文件的不放");
+    for (const f of ["CLAUDE.md", "CLAUDE.local.md", "**/CLAUDE.md", ".claude/**"]) {
+      assert.ok(s.deny.includes(`Write(~/bots/yt/${f})`) || s.deny.some((d) => d.endsWith(`/yt/${f})`) && d.startsWith("Write(")), `家目录 ${f}`);
+      assert.ok(s.deny.includes(`Write(~/x/reviews/${f})`), `可写目录 ${f}`);
+    }
+  }
+});
+
+test("框架不带钩子，钩子和额外禁令来自 bot.json；默认不许读密钥和登录凭据", () => {
+  const plain = brainSettings({ ...cfg, permissions: {} });
+  assert.equal(plain.hooks, undefined);
+  for (const f of ["~/.ssh/**", "~/.aws/**", "**/.env*", "~/.claude.json"]) assert.ok(plain.permissions.deny.includes(`Read(${f})`), f);
+  const hooks = { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] };
+  const c = { ...cfg, hooks, permissions: { extraDeny: ["Edit(~/notes/**)"] } };
+  assert.deepEqual(brainSettings(c).hooks, hooks);
+  assert.deepEqual(workerSettings(c).hooks, hooks);
+  assert.ok(brainSettings(c).permissions.deny.includes("Edit(~/notes/**)") && workerSettings(c).permissions.deny.includes("Edit(~/notes/**)"));
+});
+
+test("停用时连 worker 一起收（worker 不随 brain 结束）", () => {
+  const c = { ...cfg, enabled: false };
+  const r = decide({ cfg: c, rt: {}, brain: { address: "t9", status: "idle" }, workers: [{ name: "yt-a", address: "t10", status: "working", state: "live" }], now });
+  assert.deepEqual(types(r).sort(), ["kill-brain", "reap"]);
+});
+
+test("写错的日程只跳过这一项并通知一次，bot 照常运转", () => {
+  const c = { ...cfg, schedule: [{ id: "bad", when: "周一早上" }, { id: "ok", when: "daily 10:00" }] };
+  const r = decide({ cfg: c, rt: { brainStartedMs: now - MIN }, brain: { address: "t9", status: "working" }, now });
+  assert.deepEqual(types(r), ["notify"]);
+  assert.equal(r.rt.lastFired.ok, now);
+  assert.deepEqual(types(decide({ cfg: c, rt: r.rt, brain: { address: "t9", status: "working" }, now: now + MIN })), []);
+});
+
+test("runtime.json 丢了：会话时长退回 hc 的创建时间，照样能换新会话", () => {
+  const r = decide({ cfg, rt: {}, brain: { address: "t9", status: "idle" }, brainInfo: { created_ms: now - 30 * 3600000, labels: {} }, now });
+  assert.deepEqual(types(r), ["kill-brain"]);
+});
+
+test("worker 名字只认自己 bot 的前缀，不把 brain 当 worker", async () => {
+  const { isWorkerOf, BOT_RE } = await import("../src/paths.mjs");
+  assert.ok(isWorkerOf("yt", "yt-review"));
+  assert.ok(!isWorkerOf("yt", "ytshorts-review"));
+  assert.ok(!isWorkerOf("bot", "bot-youtube"));
+  assert.ok(!BOT_RE.test("yt-shorts") && BOT_RE.test("youtube"));
+});
+
+test("启动参数：--add-dir 后面紧跟 -n，提示词在最后", () => {
+  const c = { ...cfg, permissions: { brainWritable: ["~/x/pool.md", "~/x/reviews"] } };
+  const argv = claudeArgv(c, "brain", { model: "opus", title: "bot yt", prompt: "hi" });
+  const i = argv.indexOf("--add-dir");
+  assert.ok(i > 0);
+  assert.equal(argv[argv.length - 1], "hi");
+  assert.equal(argv[argv.length - 3], "-n");
+  assert.equal(new Set(argv.slice(i + 1, argv.length - 3)).size, argv.length - 4 - i, "目录去重");
+  assert.ok(argv.includes("--strict-mcp-config") && argv.includes("dontAsk"));
+});

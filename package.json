@@ -1,0 +1,17 @@
+{
+  "name": "herdr-bots",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "version": "0.1.0",
+  "description": "Always-on Claude Code bots for Herdr: supervisor, CLI, sidebar mod, bot protocol",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "bot": "bin/bot"
+  }
+}

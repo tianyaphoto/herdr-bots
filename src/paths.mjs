@@ -1,0 +1,28 @@
+// 所有路径从这里取。BOTS_HOME 可以用环境变量换（测试用临时目录）。
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const HOME = os.homedir();
+export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const BOTS_HOME = process.env.BOTS_HOME || path.join(HOME, "bots");
+export const CLI = path.join(REPO, "bin", "bot");
+export const NODE = process.execPath;
+// hc 内核的 PATH 跟登录 shell 不一样（实测 /opt/homebrew/bin/claude 是旧的 2.1.80，不会向 hc 报状态），
+// 所以用和 node 同一处装的 claude 的绝对路径。
+import fs from "node:fs";
+export const CLAUDE = process.env.CLAUDE_BIN || [path.join(path.dirname(process.execPath), "claude")].find((p) => fs.existsSync(p)) || "claude";
+
+export const botDir = (name) => path.join(BOTS_HOME, name);
+export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);
+export const SUPERVISOR_FILE = path.join(BOTS_HOME, ".supervisor.json");
+
+// 终端名只能是 a-z 0-9 - _，1–32 个字符（hc 的限制）。
+export const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+// bot 名只用字母数字（不带 -），且不能叫 bot：这样 "<bot>-" 前缀只属于这一个 bot 的 worker，不会和别的 bot 或 brain（bot-<名>）撞。
+export const BOT_RE = /^[a-z][a-z0-9]{0,19}$/;
+export const isWorkerOf = (bot, name) => Boolean(name?.startsWith(`${bot}-`)) && !name.startsWith("bot-");
+export const brainName = (bot) => `bot-${bot}`;
+export const workerName = (bot, task) => `${bot}-${task}`;
+
+export const expandHome = (p) => (p.startsWith("~/") ? path.join(HOME, p.slice(2)) : p);

@@ -1,0 +1,331 @@
+// 守护进程的一轮“对账”：bot.json 是期望状态，hc 里的终端是实际状态，把差距补上。
+// decide() 是纯函数（好测），apply() 去真的执行。每轮幂等，崩了下一轮接着来。
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import * as hc from "./hc.mjs";
+import { BOTS_HOME, HOME, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
+import * as store from "./store.mjs";
+import { dueEvents } from "./schedule.mjs";
+import { brainSettings, workerSettings, claudeArgv } from "./settings.mjs";
+
+const MIN = 60000;
+const IDLE = new Set(["idle", "done"]);
+
+export const WAKE_REMIND_MS = 30 * MIN; // 有事件一直没处理，隔多久再提醒一次
+export const BOOT_GRACE_MS = 30000; // 刚启动的 brain 先别打扰
+export const CRASH_WINDOW_MS = 10 * MIN;
+export const CRASH_LIMIT = 3;
+export const BACKOFF_MS = 15 * MIN;
+
+/**
+ * 决定这一轮要做什么。
+ * in: cfg, rt(上一轮的运行状态), brain(hc ls 记录或 null), brainInfo(hc get 记录或 null),
+ *     workers(这个 bot 的 worker，hc ls 记录), inbox(待处理事件文件名), now
+ * out: { actions, rt }
+ */
+export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now }) {
+  const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, starts: [], ...structuredClone(prev) };
+  const actions = [];
+  const title = cfg.title || cfg.name;
+
+  // Herdr 会把不认识的空间 id 换成自己的；跟着它记下来，下次重启回到同一个空间。
+  const labels = brainInfo?.labels ?? {};
+  if (labels["herdr.space"] && labels["herdr.space"] !== rt.spaceId) {
+    rt.spaceId = labels["herdr.space"];
+    rt.spaceNamed = null;
+  }
+  if (labels["herdr.tab"]) rt.tabId = labels["herdr.tab"];
+
+  // 日程：停用时只推进基线，不攒一堆事件等恢复时一起炸。
+  const { due, fired, invalid } = dueEvents(cfg.schedule, rt.lastFired, now);
+  rt.lastFired = fired;
+  if (cfg.enabled && due.length) actions.push({ type: "fire", items: due });
+  for (const bad of invalid) {
+    const key = `badschedule:${bad.id}:${bad.when}`;
+    if (!rt.notified[key]) {
+      rt.notified[key] = now;
+      actions.push({ type: "notify", key, title: `${title}：日程写错了`, body: `bot.json 里的「${bad.id}」：${bad.error}。这一项先跳过。` });
+    }
+  }
+
+  if (!cfg.enabled) {
+    if (brain) actions.push({ type: "kill-brain", reason: "已停用" });
+    for (const w of workers) actions.push({ type: "reap", worker: w, reason: "bot 已停用" }); // worker 不随 brain 结束（outlive-parent）
+    return { actions, rt };
+  }
+
+  // ---- brain 不在：拉起来（反复崩溃就退避，并通知用户）----
+  if (!brain) {
+    if (rt.backoffUntil && now < rt.backoffUntil) return { actions, rt };
+    rt.starts = rt.starts.filter((t) => now - t < CRASH_WINDOW_MS);
+    if (rt.starts.length >= CRASH_LIMIT) {
+      rt.backoffUntil = now + BACKOFF_MS;
+      rt.starts = [];
+      actions.push({ type: "notify", key: `crash:${now}`, title: `${title} 反复退出`, body: `10 分钟内启动了 ${CRASH_LIMIT} 次都没撑住，暂停 15 分钟。看 .bot/supervisor.log 和终端屏幕。` });
+      return { actions, rt };
+    }
+    const reason = rt.rotating ? "定期换新会话" : rt.brainStartedMs ? "上一个会话退出了" : "首次启动";
+    rt.rotating = false;
+    rt.starts.push(now);
+    rt.brainStartedMs = now;
+    rt.announced = [...inbox];
+    rt.lastWakeMs = now;
+    actions.push({ type: "start", reason });
+    return { actions, rt };
+  }
+
+  const status = brain.status ?? null;
+  // runtime.json 丢了也能算出会话跑了多久：退回 hc 记的创建时间
+  rt.brainStartedMs ??= brainInfo?.created_ms ?? now;
+  const age = now - rt.brainStartedMs;
+
+  // ---- 卡住了要人：只通知，不替人点 ----
+  for (const t of [brain, ...workers]) {
+    if (t.status === "blocked" || t.status === "error") {
+      const key = `${t.status}:${t.address}:${t.turn ?? 0}`;
+      if (!rt.notified[key]) {
+        rt.notified[key] = now;
+        actions.push({ type: "notify", key, title: `${title}：${t.name ?? t.address} ${t.status === "blocked" ? "在等你" : "出错了"}`, body: `去 Herdr 里看 ${t.name ?? t.address} 的屏幕（hc read ${t.address}）。` });
+      }
+    }
+  }
+  for (const [k, at] of Object.entries(rt.notified)) if (now - at > 7 * 24 * 60 * MIN) delete rt.notified[k];
+
+  // ---- 有新事件、brain 闲着：叫醒 ----
+  const fresh = inbox.filter((f) => !rt.announced.includes(f));
+  if (inbox.length && IDLE.has(status) && age > BOOT_GRACE_MS && (fresh.length || now - (rt.lastWakeMs ?? 0) > WAKE_REMIND_MS)) {
+    actions.push({ type: "wake", files: inbox, fresh, prev: { announced: rt.announced, lastWakeMs: rt.lastWakeMs } });
+    rt.announced = [...inbox];
+    rt.lastWakeMs = now;
+  }
+  rt.announced = rt.announced.filter((f) => inbox.includes(f));
+
+  // ---- 闲了太久的 worker：收掉 ----
+  const seen = new Set();
+  for (const w of workers) {
+    seen.add(w.name);
+    if (w.state === "finished") {
+      actions.push({ type: "reap", worker: w, reason: "已退出" });
+      continue;
+    }
+    if (IDLE.has(w.status)) {
+      rt.workerIdleSince[w.name] ??= now;
+      if (now - rt.workerIdleSince[w.name] > cfg.workers.reapIdleMinutes * MIN) actions.push({ type: "reap", worker: w, reason: `空闲超过 ${cfg.workers.reapIdleMinutes} 分钟` });
+    } else delete rt.workerIdleSince[w.name];
+  }
+  for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
+
+  // ---- 会话跑太久：闲下来时换一个新会话（状态都在文件里，换了不丢）----
+  const rotateMs = (cfg.brain.rotateHours ?? 24) * 60 * MIN;
+  const busyWorkers = workers.some((w) => w.state !== "finished" && !IDLE.has(w.status));
+  if (IDLE.has(status) && age > rotateMs && !inbox.length && !busyWorkers && !actions.some((a) => a.type === "wake")) {
+    rt.rotating = true;
+    actions.push({ type: "kill-brain", reason: `会话已跑 ${Math.round(age / 3600000)} 小时，换新会话` });
+  }
+  return { actions, rt };
+}
+
+// ---------------- 执行 ----------------
+
+function notifyMac(title, body) {
+  try {
+    const q = (s) => JSON.stringify(String(s));
+    execFileSync("/usr/bin/osascript", ["-e", `display notification ${q(body)} with title ${q(title)} sound name "Glass"`], { timeout: 5000 });
+  } catch {}
+}
+
+function ensureSkills(cfg) {
+  const dir = path.join(botDir(cfg.name), ".claude", "skills");
+  fs.mkdirSync(dir, { recursive: true });
+  for (const s of cfg.skills ?? []) {
+    const src = path.join(HOME, ".claude", "skills", s);
+    const dst = path.join(dir, s);
+    if (fs.existsSync(src) && !fs.existsSync(dst)) fs.symlinkSync(src, dst);
+  }
+}
+
+export function writeSettings(cfg) {
+  store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
+  store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
+  ensureSkills(cfg);
+}
+
+const randomId = (p) => p + crypto.randomBytes(16).toString("hex");
+
+function bootPrompt(cfg, reason) {
+  return `[bot-supervisor] 你是 bot「${cfg.title || cfg.name}」的大脑，刚刚启动（${reason}）。按 PROTOCOL.md「启动时」一节做：读 HANDOVER.md、STATE.md 最后 30 行和 inbox/ 里的事件，处理完更新 NOW.md 和 HANDOVER.md，然后停下等下一次唤醒。`;
+}
+
+function startBrain(cfg, rt, reason) {
+  writeSettings(cfg);
+  const name = brainName(cfg.name);
+  const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, title: `bot ${cfg.name}`, prompt: bootPrompt(cfg, reason) });
+  const r = hc.run(argv, {
+    name,
+    cwd: botDir(cfg.name),
+    parent: false,
+    labels: { "bot.name": cfg.name, "bot.role": "brain", "herdr.space": rt.spaceId || randomId("sp"), "herdr.tab": rt.tabId || randomId("tb") },
+  });
+  rt.brainAddress = r?.address ?? r?.terminal?.address ?? null;
+  store.appendState(cfg.name, `supervisor 启动 brain（${reason}）→ ${rt.brainAddress}`);
+  return rt.brainAddress;
+}
+
+function renameSpace(cfg, rt) {
+  const title = cfg.title || cfg.name;
+  if (!rt.spaceId || rt.spaceNamed === title) return;
+  try {
+    const app = [path.join(HOME, ".local/bin/herdr-app"), "/opt/homebrew/bin/herdr-app"].find((p) => fs.existsSync(p)) || "herdr-app";
+    execFileSync(app, ["do", "space.rename", "--id", rt.spaceId, "--name", title], { timeout: 5000, stdio: "ignore" });
+    rt.spaceNamed = title;
+  } catch {} // Herdr 窗口没开就下次再试
+}
+
+export function apply(cfg, rt, actions, { brain } = {}) {
+  const name = cfg.name;
+  for (const a of actions) {
+    try {
+      switch (a.type) {
+        case "fire":
+          for (const item of a.items) store.addEvent(name, `schedule-${item.id}`, `定时任务「${item.id}」到点了（${item.when}）。\n\n${item.task}`);
+          store.log(name, `fire ${a.items.map((i) => i.id).join(",")}`);
+          break;
+        case "start":
+          startBrain(cfg, rt, a.reason);
+          store.log(name, `start brain (${a.reason}) -> ${rt.brainAddress}`);
+          break;
+        case "kill-brain":
+          if (brain) hc.killAndRemove(brain.address);
+          store.appendState(name, `supervisor 结束 brain：${a.reason}`);
+          store.log(name, `kill brain: ${a.reason}`);
+          break;
+        case "wake": {
+          const list = a.files.slice(0, 6).join("、") + (a.files.length > 6 ? ` 等 ${a.files.length} 个` : "");
+          hc.send(brain.address, `[bot-supervisor] inbox/ 有 ${a.files.length} 个待处理事件（新的 ${a.fresh.length} 个）：${list}。按 PROTOCOL.md「被叫醒时」处理。`);
+          store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
+          break;
+        }
+        case "notify":
+          notifyMac(a.title, a.body);
+          rt.alerts = [{ at: Date.now(), title: a.title, body: a.body }, ...(rt.alerts ?? [])].slice(0, 5);
+          store.log(name, `notify ${a.title}`);
+          break;
+        case "reap": {
+          // 动手前再确认一次标签：只收自己 bot 的 worker
+          const info = a.worker.state === "finished" ? a.worker : hc.get(a.worker.address);
+          if (info && info.labels && info.labels["bot.name"] !== name) {
+            store.log(name, `reap skipped ${a.worker.name}: label bot.name=${info.labels["bot.name"]}`);
+            break;
+          }
+          hc.killAndRemove(a.worker.address);
+          store.appendState(name, `supervisor 收掉 worker ${a.worker.name}（${a.reason}）`);
+          store.log(name, `reap ${a.worker.name}: ${a.reason}`);
+          break;
+        }
+      }
+    } catch (e) {
+      store.log(name, `action ${a.type} failed: ${e.message}`);
+      if (a.type === "start") rt.brainAddress = null;
+      if (a.type === "wake") Object.assign(rt, a.prev); // 没叫醒：下一轮重试，而不是等 30 分钟
+    }
+  }
+  renameSpace(cfg, rt);
+}
+
+/** 给左栏插件看的快照。 */
+export function writeUiState(cfg, rt, { brain, workers, inbox }) {
+  const name = cfg.name;
+  const pending = store.approvals(name).filter((a) => a.status === "pending");
+  const out = store.outbox(name);
+  const state = {
+    name,
+    title: cfg.title || name,
+    avatar: cfg.avatar || "🤖",
+    enabled: cfg.enabled,
+    brain: brain ? { address: brain.address, status: brain.status ?? null, startedMs: rt.brainStartedMs ?? null } : null,
+    space: rt.spaceId ?? null,
+    workers: workers.filter((w) => w.state !== "finished").map((w) => ({ name: w.name, address: w.address, status: w.status ?? null })),
+    inbox: inbox.length,
+    approvals: pending.map((a) => ({ id: a.id, title: a.title })),
+    outbox: out.slice(0, 10).map((o) => ({ id: o.id, title: o.title, seen: o.seen })),
+    unread: out.filter((o) => !o.seen).length,
+    now: store.nowLine(name),
+    backoffUntil: rt.backoffUntil && rt.backoffUntil > Date.now() ? rt.backoffUntil : null,
+    alerts: rt.alerts ?? [],
+    updatedMs: Date.now(),
+  };
+  store.writeJson(internal(name, "state.json"), state);
+  return state;
+}
+
+// ---------------- 一轮 ----------------
+
+function lock() {
+  const dir = path.join(BOTS_HOME, ".tick.lock");
+  try {
+    fs.mkdirSync(dir);
+  } catch {
+    let age = Infinity;
+    try {
+      age = Date.now() - fs.statSync(dir).mtimeMs;
+    } catch {}
+    if (age < 5 * MIN) return null;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const release = () => fs.rmSync(dir, { recursive: true, force: true });
+  release.touch = () => {
+    try {
+      const t = new Date();
+      fs.utimesSync(dir, t, t);
+    } catch {}
+  };
+  return release;
+}
+
+export function tickBot(name, terminals, now = Date.now()) {
+  const cfg = store.loadConfig(name);
+  const live = terminals.filter((t) => t.state === "live");
+  const brain = live.find((t) => t.name === brainName(name)) ?? null;
+  for (const t of terminals) if (t.state === "finished" && t.name === brainName(name)) hc.killAndRemove(t.address); // 旧 brain 的记录
+  const workers = terminals.filter((t) => isWorkerOf(name, t.name));
+  const brainInfo = brain ? hc.get(brain.address) : null;
+  const inbox = store.inboxItems(name);
+  const prev = store.loadRuntime(name);
+  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now });
+  apply(cfg, rt, actions, { brain });
+  // 新起的 brain 这一轮还不在 terminals 里：给界面一个占位
+  const shownBrain = brain ?? (rt.brainAddress && actions.some((a) => a.type === "start") ? { address: rt.brainAddress, status: "starting" } : null);
+  store.saveRuntime(name, rt);
+  writeUiState(cfg, rt, { brain: actions.some((a) => a.type === "kill-brain") ? null : shownBrain, workers, inbox: store.inboxItems(name) });
+  return actions;
+}
+
+export function tick(only) {
+  const unlock = lock();
+  if (!unlock) return { skipped: "另一轮还在跑" };
+  try {
+    const terminals = hc.ls({ all: true });
+    const result = {};
+    for (const name of only ? [only] : store.listBots()) {
+      unlock.touch(); // 一个 bot 可能要几十秒（起终端、发消息），别让别的进程以为锁过期
+      try {
+        result[name] = tickBot(name, terminals).map((a) => a.type);
+      } catch (e) {
+        result[name] = { error: e.message };
+        try {
+          store.log(name, `tick failed: ${e.stack || e.message}`);
+        } catch {}
+      }
+    }
+    return result;
+  } finally {
+    unlock();
+  }
+}
+
+export function heartbeat() {
+  store.writeJson(SUPERVISOR_FILE, { pid: process.pid, ts: Date.now(), cli: [NODE, CLI] });
+}

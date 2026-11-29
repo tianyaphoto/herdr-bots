@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+.venv/
+__pycache__/
+.DS_Store
+# 密钥不进 git
+.env*
+!.env.example
+*.p8
+*.p12
+*.pem
+*.keystore
+mod/bots/*.d.ts
+mod/bots/jsconfig.json

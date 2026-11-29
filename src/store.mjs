@@ -1,0 +1,157 @@
+// bot 家目录里的文件：配置、运行状态、收件箱、待批、发件箱。
+import fs from "node:fs";
+import path from "node:path";
+import { BOTS_HOME, botDir, internal, NAME_RE } from "./paths.mjs";
+
+export function readJson(file, fallback = null) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+/** 先写临时文件再改名，读的人不会读到半个文件。 */
+export function writeJson(file, value) {
+  writeText(file, JSON.stringify(value, null, 2) + "\n");
+}
+
+export function writeText(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+export function listBots() {
+  if (!fs.existsSync(BOTS_HOME)) return [];
+  return fs
+    .readdirSync(BOTS_HOME)
+    .filter((n) => NAME_RE.test(n) && fs.existsSync(path.join(BOTS_HOME, n, "bot.json")))
+    .sort();
+}
+
+export function loadConfig(name) {
+  const cfg = readJson(path.join(botDir(name), "bot.json"));
+  if (!cfg) throw new Error(`没有这个 bot，或 bot.json 坏了：${name}`);
+  return { name, enabled: true, schedule: [], ...cfg, brain: { model: "opus", ...cfg.brain }, workers: { max: 2, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers } };
+}
+
+export function saveConfigField(name, key, value) {
+  const file = path.join(botDir(name), "bot.json");
+  const cfg = readJson(file);
+  cfg[key] = value;
+  writeJson(file, cfg);
+}
+
+export const loadRuntime = (name) => readJson(internal(name, "runtime.json"), {});
+export const saveRuntime = (name, rt) => writeJson(internal(name, "runtime.json"), rt);
+
+const stamp = (d = new Date()) => {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fileStamp = (d = new Date()) => stamp(d).replace(/[-: ]/g, "").replace(/^(\d{8})/, "$1-");
+export { stamp };
+
+// ---- 收件箱：一事件一文件；bot 处理完挪进 inbox/done/ ----
+
+export function inboxItems(name) {
+  const dir = path.join(botDir(name), "inbox");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+}
+
+export function addEvent(name, kind, body, { from = "supervisor" } = {}) {
+  const slug = kind.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
+  let file = path.join(botDir(name), "inbox", `${fileStamp()}-${slug}.md`);
+  for (let i = 2; fs.existsSync(file); i++) file = file.replace(/(-\d+)?\.md$/, `-${i}.md`);
+  writeText(file, `---\nkind: ${kind}\nfrom: ${from}\ncreated: ${stamp()}\n---\n\n${body.trim()}\n`);
+  return file;
+}
+
+// ---- 待批：approvals/<id>.md，frontmatter 里 status: pending | approved | rejected ----
+
+export function parseFront(text) {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!m) return { meta: {}, body: text };
+  const meta = {};
+  for (const line of m[1].split("\n")) {
+    const i = line.indexOf(":");
+    if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return { meta, body: m[2] };
+}
+
+export function approvals(name) {
+  const dir = path.join(botDir(name), "approvals");
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => {
+      const { meta, body } = parseFront(fs.readFileSync(path.join(dir, f), "utf8"));
+      return { id: f.replace(/\.md$/, ""), file: path.join(dir, f), status: meta.status || "pending", title: meta.title || f, meta, body };
+    });
+}
+
+export function decide(name, id, approved, note = "") {
+  const a = approvals(name).find((x) => x.id === id);
+  if (!a) throw new Error(`没有这条待批：${id}`);
+  if (a.status !== "pending") throw new Error(`这条已经是 ${a.status} 了：${id}`);
+  const text = fs.readFileSync(a.file, "utf8");
+  const status = approved ? "approved" : "rejected";
+  let next = text.replace(/^status:.*$/m, `status: ${status}`);
+  if (next === text) next = text.replace(/^---\n/, `---\nstatus: ${status}\n`);
+  next = next.replace(/\n---\n/, `\ndecided: ${stamp()}\n---\n`);
+  if (note) next += `\n\n## 用户批注（${stamp()}）\n\n${note}\n`;
+  writeText(a.file, next);
+  addEvent(name, approved ? "approved" : "rejected", `待批「${a.title}」（approvals/${id}.md）用户${approved ? "批准了" : "拒绝了"}。${note ? `\n\n用户原话：${note}` : ""}`, { from: "user" });
+  return status;
+}
+
+// ---- 发件箱：bot 写给用户的报告；看过的记在 .bot/seen.json ----
+
+export function outbox(name) {
+  const dir = path.join(botDir(name), "outbox");
+  if (!fs.existsSync(dir)) return [];
+  const seen = new Set(readJson(internal(name, "seen.json"), []));
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .reverse()
+    .map((f) => {
+      const file = path.join(dir, f);
+      const first = fs.readFileSync(file, "utf8").split("\n").find((l) => l.trim() && !l.startsWith("---")) ?? f;
+      return { id: f.replace(/\.md$/, ""), file, title: first.replace(/^#+\s*/, "").slice(0, 120), seen: seen.has(f) };
+    });
+}
+
+export function markSeen(name, ids) {
+  const file = internal(name, "seen.json");
+  const seen = new Set(readJson(file, []));
+  for (const id of ids) seen.add(id.endsWith(".md") ? id : `${id}.md`);
+  writeJson(file, [...seen]);
+}
+
+/** NOW.md 的第一行非空文字：bot 自己写的“现在在干嘛”。 */
+export function nowLine(name) {
+  try {
+    const line = fs.readFileSync(path.join(botDir(name), "NOW.md"), "utf8").split("\n").find((l) => l.trim());
+    return (line ?? "").replace(/^#+\s*/, "").slice(0, 160);
+  } catch {
+    return "";
+  }
+}
+
+export function appendState(name, line) {
+  fs.appendFileSync(path.join(botDir(name), "STATE.md"), `- ${stamp()} ${line}\n`);
+}
+
+export function log(name, line) {
+  const file = internal(name, "supervisor.log");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+}

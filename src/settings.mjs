@@ -1,0 +1,143 @@
+// 给 brain 和 worker 生成 Claude Code 的权限文件，以及启动命令。
+// 只加载 project/local 设置（不吃用户全局设置里不限路径的 Write、git commit 等放行），
+// 用 dontAsk：白名单外的操作直接拒绝，不弹批准框，所以 bot 永远不会卡在“等人点”上。
+// 这是安全边界：bot 会读网页、评论这类外来文字，里面可能藏着指令。
+import path from "node:path";
+import { CLI, CLAUDE, HOME, botDir, internal, expandHome } from "./paths.mjs";
+
+// Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
+export const fp = (p) => {
+  const abs = expandHome(p);
+  return abs.startsWith(`${HOME}/`) ? `~${abs.slice(HOME.length)}` : `/${abs}`;
+};
+
+// 带扩展名的当文件（只放行这一个），否则当目录（放行整棵树）。
+const isFile = (p) => /\.[a-z0-9]+$/i.test(path.basename(p));
+const rw = (paths) => paths.map(fp).flatMap((p) => (isFile(p) ? [`Edit(${p})`, `Write(${p})`] : [`Edit(${p}/**)`, `Write(${p}/**)`]));
+// 命令里的 ~ 不会被展开再匹配：写 ~ 和写绝对路径两种都放行。
+const bashRules = (cmds) => [...new Set(cmds.flatMap((c) => [c, c.replaceAll("~/", `${HOME}/`)]))].map((c) => `Bash(${c})`);
+
+/** 角色能写的目录，要用 --add-dir 加进 Claude Code 的工作目录，否则写不进去。 */
+export const writableDirs = (cfg, role) => [
+  ...new Set(((role === "brain" ? cfg.permissions?.brainWritable : cfg.permissions?.workerWritable) ?? []).map(expandHome).map((p) => (isFile(p) ? path.dirname(p) : p))),
+];
+
+const SECRET_FILES = ["**/.env*", "**/*.p8", "**/*.p12", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*"];
+// 默认不许读的：密钥和登录凭据。worker 能联网，被网页里的指令骗去读了再塞进 URL 就泄露了。
+const SECRET_READ = [
+  ...SECRET_FILES,
+  "~/.ssh/**",
+  "~/.aws/**",
+  "~/.gnupg/**",
+  "~/.netrc",
+  "~/.npmrc",
+  "~/.docker/config.json",
+  "~/.kube/**",
+  "~/.config/gh/**",
+  "~/.config/gcloud/**",
+  "~/.claude.json",
+  "~/.claude/.credentials.json",
+  "~/Library/Keychains/**",
+  "~/Library/Cookies/**",
+  "~/Library/Application Support/Google/Chrome/**",
+];
+const AUTOLOADED = ["CLAUDE.md", "CLAUDE.local.md", "**/CLAUDE.md", "**/CLAUDE.local.md", ".claude/**", "**/.claude/**"];
+
+// 两种角色都不许碰的：对外动作、子代理、hc（起终端、往别的终端打字都走 bot 命令行）、改自己的权限和规矩，
+// 以及写任何会被 Claude Code 自动当成指令加载的文件（CLAUDE.md、.claude/），免得网页里藏的指令落地生根。
+function commonDeny(cfg) {
+  const dir = botDir(cfg.name);
+  const roots = [...new Set([dir, ...writableDirs(cfg, "brain"), ...writableDirs(cfg, "worker")].map(fp))];
+  return [
+    "Agent",
+    "NotebookEdit",
+    "Bash(git commit*)",
+    "Bash(git push*)",
+    "Bash(git -C * commit*)",
+    "Bash(git -C * push*)",
+    "Bash(hc *)",
+    "Bash(curl *)",
+    "Bash(* --dangerously*)",
+    "mcp__claude-in-chrome",
+    "mcp__claude_ai_Gmail",
+    "mcp__plugin_telegram_telegram",
+    ...["bot.json", "PROTOCOL.md", ".bot/**"].flatMap((f) => [`Edit(${fp(dir)}/${f})`, `Write(${fp(dir)}/${f})`]),
+    ...roots.flatMap((r) => AUTOLOADED.flatMap((f) => [`Edit(${r}/${f})`, `Write(${r}/${f})`])),
+    ...SECRET_FILES.flatMap((f) => [`Edit(${f})`, `Write(${f})`]),
+    ...SECRET_READ.map((f) => `Read(${f})`),
+    ...(cfg.permissions?.extraDeny ?? []), // bot.json 里自己加的禁令（比如不许改某些说明文件）
+  ];
+}
+
+// bot.json 的 hooks 原样放进 Claude Code 设置（格式同 settings.json 的 hooks）。框架自己不带钩子。
+const hooksOf = (cfg) => (cfg.hooks && Object.keys(cfg.hooks).length ? { hooks: cfg.hooks } : {});
+
+// find（-exec）、rg（--pre）能执行任意命令，不放；找文件用 Glob / Grep 工具。
+const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "grep *", "test *", "du *", "jq *", "mkdir *"];
+
+// brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
+export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify"];
+
+export function brainSettings(cfg) {
+  const p = cfg.permissions ?? {};
+  return {
+    permissions: {
+      defaultMode: "dontAsk",
+      allow: [
+        "Read",
+        "Glob",
+        "Grep",
+        "Skill",
+        ...rw([botDir(cfg.name), ...(p.brainWritable ?? [])]),
+        ...BRAIN_COMMANDS.flatMap((c) => [`Bash(${CLI} ${c} ${cfg.name})`, `Bash(${CLI} ${c} ${cfg.name} *)`]),
+        ...READ_ONLY_BASH.map((c) => `Bash(${c})`),
+      ],
+      deny: [...commonDeny(cfg), "WebSearch", "WebFetch"],
+    },
+    ...hooksOf(cfg),
+  };
+}
+
+export function workerSettings(cfg) {
+  const dir = botDir(cfg.name);
+  const p = cfg.permissions ?? {};
+  return {
+    permissions: {
+      defaultMode: "dontAsk",
+      allow: [
+        "Read",
+        "Glob",
+        "Grep",
+        "Skill",
+        ...(p.workerWeb === false ? [] : ["WebSearch", "WebFetch"]),
+        ...rw([path.join(dir, "runs"), path.join(dir, "memory"), ...(p.workerWritable ?? [])]),
+        `Bash(${CLI} report ${cfg.name} *)`, // 回报只能进自己 bot 的收件箱
+        ...READ_ONLY_BASH.map((c) => `Bash(${c})`),
+        ...bashRules(p.workerBash ?? []),
+      ],
+      deny: commonDeny(cfg),
+    },
+    ...hooksOf(cfg),
+  };
+}
+
+/** claude 的启动参数。--add-dir 是可变参数，后面必须紧跟一个普通选项（-n）再放提示词。 */
+export function claudeArgv(cfg, role, { model, title, prompt }) {
+  const extra = writableDirs(cfg, role);
+  return [
+    CLAUDE,
+    "--model",
+    model,
+    "--setting-sources",
+    "project,local",
+    "--settings",
+    internal(cfg.name, `${role}-settings.json`),
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    ...(extra.length ? ["--add-dir", ...extra] : []),
+    "-n",
+    title,
+    prompt,
+  ];
+}

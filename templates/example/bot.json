@@ -1,0 +1,23 @@
+{
+  "title": "每日简报",
+  "avatar": "📰",
+  "enabled": true,
+  "brain": { "model": "opus", "rotateHours": 24 },
+  "workers": { "max": 2, "model": "sonnet", "reapIdleMinutes": 120 },
+  "skills": [],
+  "schedule": [
+    {
+      "id": "daily-digest",
+      "when": "daily 09:00",
+      "task": "按 CLAUDE.md「每天：简报」做今天的简报。"
+    }
+  ],
+  "permissions": {
+    "brainWritable": [],
+    "workerWritable": [],
+    "workerWeb": true,
+    "workerBash": [],
+    "extraDeny": []
+  },
+  "hooks": {}
+}
