@@ -149,6 +149,7 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
 test("钩子 = 护栏（默认开）+ bot.json 的 hooks；关掉护栏就只剩自己的；默认不许读密钥和登录凭据", () => {
   const plain = brainSettings({ ...cfg, permissions: {} });
   assert.ok(plain.hooks.PreToolUse[0].hooks[0].command.endsWith(`guard pre ${cfg.name}`));
+  assert.match(plain.hooks.PreToolUse[0].hooks[0].command, /BOTS_HOME=/, "护栏钩子也带上 BOTS_HOME");
   assert.ok(plain.hooks.PostToolUse[0].hooks[0].command.endsWith(`guard post ${cfg.name}`));
   for (const f of ["~/.ssh/**", "~/.aws/**", "**/.env*", "~/.claude.json"]) assert.ok(plain.permissions.deny.includes(`Read(${f})`), f);
   const own = { matcher: "Bash", hooks: [{ type: "command", command: "x" }] };
@@ -220,7 +221,7 @@ test("Remote Control：只在 brain.remote 打开时给大脑加，worker 永远
 
 test("effort：写了就带 --effort，写错的忽略", () => {
   const a = claudeArgv(cfg, "brain", { model: "opus", effort: "medium", title: "t", prompt: "p" });
-  assert.deepEqual(a.slice(3, 7), ["--model", "opus", "--effort", "medium"]);
+  assert.deepEqual(a.slice(4, 8), ["--model", "opus", "--effort", "medium"]);
   assert.ok(!claudeArgv(cfg, "brain", { model: "opus", effort: "mid", title: "t", prompt: "p" }).includes("--effort"));
   assert.ok(!claudeArgv(cfg, "brain", { model: "opus", title: "t", prompt: "p" }).includes("--effort"));
 });
@@ -258,7 +259,8 @@ test("open 模式：加载用户设置、跳过确认、不限 MCP；只留自�
 test("启动命令先把 claude 所在目录放进 PATH", () => {
   const a = claudeArgv(cfg, "worker", { model: "sonnet", title: "t", prompt: "p" });
   assert.equal(a[0], "/usr/bin/env");
-  assert.ok(a[1].startsWith(`PATH=${path.dirname(a[2])}:`));
+  assert.ok(a[1].startsWith(`PATH=${path.dirname(a[3])}:`));
+  assert.ok(a[2].startsWith("BOTS_HOME="), "会话里带上 BOTS_HOME");
 });
 
 test("首次启动的确认框：认得出、知道选中的是不是“是”", async () => {
@@ -361,6 +363,21 @@ test("叫醒通知把收件箱文件名翻成人话", async () => {
   assert.equal(describeEvent("20261129-1933-worker-xr-script.md"), "worker xr-script 的回报（20261129-1933-worker-xr-script.md）");
   assert.match(describeEvent("20261129-1848-bot-message-history.md"), /^bot history 发来的消息/);
   assert.match(describeEvent("20261129-1249-user-message-2.md"), /^用户留言/);
+  assert.match(describeEvent("20261129-2118-worker-s-50678901.md"), /^worker s-50678901 的回报/);
   assert.match(describeEvent("20261130-0900-schedule-daily-check.md"), /^定时任务 daily-check 到点/);
   assert.match(describeEvent("20261129-1321-approved.md"), /^用户批了一条待批/);
+});
+
+test("lang: en 的 bot：启动原因、叫醒通知、协议都是英文；默认中文", async () => {
+  const { describeEvent, renderProtocol } = await import("../src/supervisor.mjs");
+  const { tr } = await import("../src/i18n.mjs");
+  const en = { ...cfg, lang: "en" };
+  const r = decide({ cfg: en, rt: {}, brain: null, now });
+  assert.equal(r.actions.find((a) => a.type === "start").reason, "first start");
+  assert.equal(decide({ cfg, rt: {}, brain: null, now }).actions.find((a) => a.type === "start").reason, "首次启动");
+  assert.equal(describeEvent("20261129-2118-worker-s-50678901.md", "en"), "a report from worker s-50678901 (20261129-2118-worker-s-50678901.md)");
+  assert.match(tr("en").boot("HN", "first start"), /^\[bot-supervisor\] ⚙️ Not from the user/);
+  const p = renderProtocol("yt", "en");
+  assert.ok(p.includes("You do three things: decompose, orchestrate, verify") && !p.includes("{{"));
+  assert.ok(renderProtocol("yt").includes("你只做三件事"));
 });

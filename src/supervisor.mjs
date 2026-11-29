@@ -10,6 +10,7 @@ import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
+import { tr } from "./i18n.mjs";
 
 const MIN = 60000;
 const IDLE = new Set(["idle", "done"]);
@@ -44,6 +45,7 @@ export function tidyDue(cfg, rt, stateMtime, now) {
 }
 
 export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0 }) {
+  const L = tr(cfg.lang);
   const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, starts: [], ...structuredClone(prev) };
   const actions = [];
   const title = cfg.title || cfg.name;
@@ -69,8 +71,8 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
 
   if (!cfg.enabled) {
-    if (brain) actions.push({ type: "kill-brain", reason: "已停用" });
-    for (const w of workers) actions.push({ type: "reap", worker: w, reason: "bot 已停用" }); // worker 不随 brain 结束（outlive-parent）
+    if (brain) actions.push({ type: "kill-brain", reason: L.killDisabled });
+    for (const w of workers) actions.push({ type: "reap", worker: w, reason: L.reapDisabled }); // worker 不随 brain 结束（outlive-parent）
     return { actions, rt };
   }
 
@@ -88,7 +90,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       }
       rt.starts.push(now);
     }
-    const reason = manual || (rt.rotating ? "定期换新会话" : rt.brainStartedMs ? "上一个会话退出了" : "首次启动");
+    const reason = manual || (rt.rotating ? L.reasonRotate : rt.brainStartedMs ? L.reasonExited : L.reasonFirst);
     rt.rotating = false;
     rt.restartReason = null;
     rt.backoffUntil = manual ? null : rt.backoffUntil;
@@ -142,13 +144,13 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   for (const w of workers) {
     seen.add(w.name);
     if (w.state === "finished") {
-      actions.push({ type: "reap", worker: w, reason: "已退出" });
+      actions.push({ type: "reap", worker: w, reason: L.reapExited });
       continue;
     }
     if (IDLE.has(w.status)) {
       rt.workerIdleSince[w.name] ??= now;
       const limit = w.name === tidyName ? 0.5 * MIN : cfg.workers.reapIdleMinutes * MIN;
-      if (now - rt.workerIdleSince[w.name] > limit) actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? "记忆整理做完了" : `空闲超过 ${cfg.workers.reapIdleMinutes} 分钟` });
+      if (now - rt.workerIdleSince[w.name] > limit) actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? L.reapTidy : L.reapIdle(cfg.workers.reapIdleMinutes) });
     } else delete rt.workerIdleSince[w.name];
   }
   for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
@@ -158,7 +160,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   const busyWorkers = workers.some((w) => w.state !== "finished" && !IDLE.has(w.status));
   if (IDLE.has(status) && age > rotateMs && !inbox.length && !busyWorkers && !actions.some((a) => a.type === "wake")) {
     rt.rotating = true;
-    actions.push({ type: "kill-brain", reason: `会话已跑 ${Math.round(age / 3600000)} 小时，换新会话` });
+    actions.push({ type: "kill-brain", reason: L.killRotate(Math.round(age / 3600000)) });
   }
   return { actions, rt };
 }
@@ -193,15 +195,15 @@ function ensureSkills(cfg) {
 }
 
 // PROTOCOL.md 归框架管：每次写设置（大脑启动）时从 templates/common 刷新，框架改了协议，已有的 bot 也跟着更新。
-export function renderProtocol(name) {
+export function renderProtocol(name, lang) {
   const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME };
-  let text = fs.readFileSync(path.join(REPO, "templates", "common", "PROTOCOL.md"), "utf8");
+  let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
   return text;
 }
 
 export function writeSettings(cfg) {
-  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name));
+  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang));
   store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
   store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
   ensureSkills(cfg);
@@ -210,24 +212,26 @@ export function writeSettings(cfg) {
 const randomId = (p) => p + crypto.randomBytes(16).toString("hex");
 
 /** 收件箱文件名（YYYYMMDD-HHMM-<kind>.md）→ 一句人话，文件名放括号里方便大脑去读。 */
-export function describeEvent(file) {
-  const kind = file.replace(/\.md$/, "").replace(/^\d{8}-\d{4}-/, "").replace(/-\d+$/, "");
+export function describeEvent(file, lang) {
+  const L = tr(lang);
+  // 同一分钟同名事件会加 -2、-3 后缀；只去掉一位数的，免得把任务名里的数字（s-50678901）也去掉
+  const kind = file.replace(/\.md$/, "").replace(/^\d{8}-\d{4}-/, "").replace(/-\d$/, "");
   const m = (re) => kind.match(re)?.[1];
   const what =
-    kind === "user-message" ? "用户留言"
-    : kind === "approved" ? "用户批了一条待批"
-    : kind === "rejected" ? "用户拒了一条待批"
-    : m(/^worker-(.+)$/) ? `worker ${m(/^worker-(.+)$/)} 的回报`
-    : m(/^bot-message-(.+)$/) ? `bot ${m(/^bot-message-(.+)$/)} 发来的消息`
-    : m(/^schedule-(.+)$/) ? `定时任务 ${m(/^schedule-(.+)$/)} 到点`
+    kind === "user-message" ? L.evUser
+    : kind === "approved" ? L.evApproved
+    : kind === "rejected" ? L.evRejected
+    : m(/^worker-(.+)$/) ? L.evWorker(m(/^worker-(.+)$/))
+    : m(/^bot-message-(.+)$/) ? L.evBot(m(/^bot-message-(.+)$/))
+    : m(/^schedule-(.+)$/) ? L.evSchedule(m(/^schedule-(.+)$/))
     : kind;
-  return `${what}（${file}）`;
+  return lang === "en" ? `${what} (${file})` : `${what}（${file}）`;
 }
 
 // 守护进程只能以“用户输入”的身份把话发进 Claude Code，手机上会显示成用户的气泡。
 // 所以开头写明是谁发的、为什么发，原因要写准（不是用户做的事别写成用户），短到一眼看完。
 function bootPrompt(cfg, reason) {
-  return `[bot-supervisor] ⚙️ 这不是用户的话，是守护进程的启动通知。「${cfg.title || cfg.name}」开了新会话，原因：${reason}。按 PROTOCOL.md「启动时」接上工作，接完停下等下一次唤醒。`;
+  return tr(cfg.lang).boot(cfg.title || cfg.name, reason);
 }
 
 function startBrain(cfg, rt, reason) {
@@ -241,7 +245,7 @@ function startBrain(cfg, rt, reason) {
     labels: { "bot.name": cfg.name, "bot.role": "brain", "herdr.space": rt.spaceId || randomId("sp"), "herdr.tab": rt.tabId || randomId("tb") },
   });
   rt.brainAddress = r?.address ?? r?.terminal?.address ?? null;
-  store.appendState(cfg.name, `supervisor 启动 brain（${reason}）→ ${rt.brainAddress}`);
+  store.appendState(cfg.name, tr(cfg.lang).stStart(reason, rt.brainAddress));
   return rt.brainAddress;
 }
 
@@ -262,11 +266,12 @@ function renameSpace(cfg, rt) {
 
 export function apply(cfg, rt, actions, { brain } = {}) {
   const name = cfg.name;
+  const L = tr(cfg.lang);
   for (const a of actions) {
     try {
       switch (a.type) {
         case "fire":
-          for (const item of a.items) store.addEvent(name, `schedule-${item.id}`, `定时任务「${item.id}」到点了（${item.when}）。\n\n${item.task}`);
+          for (const item of a.items) store.addEvent(name, `schedule-${item.id}`, L.fire(item.id, item.when, item.task));
           store.log(name, `fire ${a.items.map((i) => i.id).join(",")}`);
           break;
         case "start":
@@ -275,12 +280,12 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           break;
         case "kill-brain":
           if (brain) hc.killAndRemove(brain.address);
-          store.appendState(name, `supervisor 结束 brain：${a.reason}`);
+          store.appendState(name, L.stKill(a.reason));
           store.log(name, `kill brain: ${a.reason}`);
           break;
         case "wake": {
-          const list = a.files.slice(0, 6).map(describeEvent).join("、") + (a.files.length > 6 ? ` 等 ${a.files.length} 件` : "");
-          hc.send(brain.address, `[bot-supervisor] ⚙️ 守护进程通知：收件箱有 ${a.files.length} 件事待处理（新的 ${a.fresh.length} 件）：${list}。按 PROTOCOL.md「被叫醒时」处理。`);
+          const list = a.files.slice(0, 6).map((f) => describeEvent(f, cfg.lang)).join(cfg.lang === "en" ? "; " : "、") + (a.files.length > 6 ? L.wakeMore(a.files.length) : "");
+          hc.send(brain.address, L.wake(a.files.length, a.fresh.length, list));
           store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
           break;
         }
@@ -300,7 +305,7 @@ export function apply(cfg, rt, actions, { brain } = {}) {
             break;
           }
           hc.killAndRemove(a.worker.address);
-          store.appendState(name, `supervisor 收掉 worker ${a.worker.name}（${a.reason}）`);
+          store.appendState(name, L.stReapAuto(a.worker.name, a.reason));
           store.log(name, `reap ${a.worker.name}: ${a.reason}`);
           break;
         }
@@ -431,7 +436,7 @@ export function tidyNow(name) {
 }
 
 // 改了 bot.json / CLAUDE.md / 技能后用：只换大脑（worker 不随大脑结束），新大脑读新配置。
-export function restartBrain(name, { force = false, reason = "配置改了，重启让它生效" } = {}) {
+export function restartBrain(name, { force = false, reason } = {}) {
   const unlock = lock();
   if (!unlock) throw new Error("守护进程正在对账，过几秒再试");
   try {
@@ -439,7 +444,7 @@ export function restartBrain(name, { force = false, reason = "配置改了，重
     if (brain) {
       if (brain.status === "working" && !force) throw new Error(`大脑 ${brain.address} 正在干活。等它停下再重启，或者加 --force（这一轮会断掉，worker 不受影响）`);
       const rt = store.loadRuntime(name);
-      rt.restartReason = reason;
+      rt.restartReason = reason || tr(store.loadConfig(name).lang).reasonRestart;
       store.saveRuntime(name, rt);
       hc.killAndRemove(brain.address);
     }

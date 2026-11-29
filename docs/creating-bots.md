@@ -24,6 +24,7 @@ The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by abso
 - **Permissions**: leave the default (open mode: the bot gets the user's own Claude Code setup and skips permission prompts). Use `"mode": "locked"` only if the user asks for a sandboxed bot or the bot will read a lot of untrusted input with no need for the user's tools. If you use locked mode, list exactly what it needs (`brainWritable`, `workerWritable`, `workerBash`, `workerWeb`) and nothing more.
 - **Plugins that compete for messages**: if the user has chat plugins enabled that poll for incoming messages (for example the Telegram plugin), turn them off for the bot in `settings.enabledPlugins`. Otherwise every bot session competes with the user for those messages. Check `~/.claude/settings.json` → `enabledPlugins`.
 - **Remote Control**: set `brain.remote: true` if the user wants to watch or talk to the bot from their phone.
+- **Language**: set `"lang": "en"` if the user writes to you in English (the bot then gets the English protocol, notices and starter files), or `"lang": "zh"` for Chinese. Write the persona in the same language.
 
 ## 3. Write the template
 
@@ -33,7 +34,7 @@ Write a private template at `$BOTS_HOME/.templates/<name>/`:
 
 ```json
 {
-  "title": "…", "avatar": "…", "enabled": true,
+  "title": "…", "avatar": "…", "enabled": true, "lang": "en",
   "brain": { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
   "workers": { "max": 3, "model": "sonnet", "reapIdleMinutes": 120 },
   "schedule": [ { "id": "…", "when": "daily 09:00", "task": "What to do when this fires (points at a section of CLAUDE.md)" } ],

@@ -4,7 +4,7 @@
 // 这是安全边界：bot 会读网页、评论这类外来文字，里面可能藏着指令。
 // 例外：bot.json 写 "permissions": { "mode": "open" } 就不设边界，见 isOpen。
 import path from "node:path";
-import { CLI, CLAUDE, HOME, botDir, internal, expandHome } from "./paths.mjs";
+import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome } from "./paths.mjs";
 import { guardHooks } from "./guard.mjs";
 
 // Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
@@ -184,6 +184,7 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt }) {
     // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。
     "/usr/bin/env",
     `PATH=${path.dirname(CLAUDE)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    `BOTS_HOME=${BOTS_HOME}`, // hc 起的终端不继承守护进程的环境：不带上的话，会话里的 bot 命令和护栏会去默认的 ~/bots 找
     CLAUDE,
     "--model",
     model,

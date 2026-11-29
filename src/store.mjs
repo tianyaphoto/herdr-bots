@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BOTS_HOME, botDir, internal, NAME_RE } from "./paths.mjs";
+import { tr } from "./i18n.mjs";
 
 export function readJson(file, fallback = null) {
   try {
@@ -36,6 +37,7 @@ export function listBots() {
 export function withDefaults(name, cfg) {
   return {
     name,
+    lang: "zh", // 框架给 bot 的协议和通知用哪种语言："zh" | "en"
     enabled: true,
     schedule: [],
     ...cfg,
@@ -123,7 +125,7 @@ export function decide(name, id, approved, note = "") {
   next = next.replace(/\n---\n/, `\ndecided: ${stamp()}\n---\n`);
   if (note) next += `\n\n## 用户批注（${stamp()}）\n\n${note}\n`;
   writeText(a.file, next);
-  addEvent(name, approved ? "approved" : "rejected", `待批「${a.title}」（approvals/${id}.md）用户${approved ? "批准了" : "拒绝了"}。${note ? `\n\n用户原话：${note}` : ""}`, { from: "user" });
+  addEvent(name, approved ? "approved" : "rejected", tr(loadConfig(name).lang).decided(a.title, id, approved, note), { from: "user" });
   return status;
 }
 
