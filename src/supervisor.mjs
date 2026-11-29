@@ -8,7 +8,7 @@ import * as hc from "./hc.mjs";
 import { BOTS_HOME, HOME, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
-import { brainSettings, workerSettings, claudeArgv } from "./settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
 
 const MIN = 60000;
 const IDLE = new Set(["idle", "done"]);
@@ -58,17 +58,22 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
 
   // ---- brain 不在：拉起来（反复崩溃就退避，并通知用户）----
   if (!brain) {
-    if (rt.backoffUntil && now < rt.backoffUntil) return { actions, rt };
-    rt.starts = rt.starts.filter((t) => now - t < CRASH_WINDOW_MS);
-    if (rt.starts.length >= CRASH_LIMIT) {
-      rt.backoffUntil = now + BACKOFF_MS;
-      rt.starts = [];
-      actions.push({ type: "notify", key: `crash:${now}`, title: `${title} 反复退出`, body: `10 分钟内启动了 ${CRASH_LIMIT} 次都没撑住，暂停 15 分钟。看 .bot/supervisor.log 和终端屏幕。` });
-      return { actions, rt };
+    const manual = rt.restartReason; // bot restart：用户要的，不算崩溃，也不受退避限制
+    if (!manual) {
+      if (rt.backoffUntil && now < rt.backoffUntil) return { actions, rt };
+      rt.starts = rt.starts.filter((t) => now - t < CRASH_WINDOW_MS);
+      if (rt.starts.length >= CRASH_LIMIT) {
+        rt.backoffUntil = now + BACKOFF_MS;
+        rt.starts = [];
+        actions.push({ type: "notify", key: `crash:${now}`, title: `${title} 反复退出`, body: `10 分钟内启动了 ${CRASH_LIMIT} 次都没撑住，暂停 15 分钟。看 .bot/supervisor.log 和终端屏幕。` });
+        return { actions, rt };
+      }
+      rt.starts.push(now);
     }
-    const reason = rt.rotating ? "定期换新会话" : rt.brainStartedMs ? "上一个会话退出了" : "首次启动";
+    const reason = manual || (rt.rotating ? "定期换新会话" : rt.brainStartedMs ? "上一个会话退出了" : "首次启动");
     rt.rotating = false;
-    rt.starts.push(now);
+    rt.restartReason = null;
+    rt.backoffUntil = manual ? null : rt.backoffUntil;
     rt.brainStartedMs = now;
     rt.announced = [...inbox];
     rt.lastWakeMs = now;
@@ -139,6 +144,16 @@ function notifyMac(title, body) {
 function ensureSkills(cfg) {
   const dir = path.join(botDir(cfg.name), ".claude", "skills");
   fs.mkdirSync(dir, { recursive: true });
+  if (isOpen(cfg)) {
+    // open 模式加载用户设置，~/.claude/skills 本来就全在；去掉以前链进来的，免得同名技能出现两份
+    for (const s of fs.readdirSync(dir)) {
+      const dst = path.join(dir, s);
+      try {
+        if (fs.lstatSync(dst).isSymbolicLink() && fs.readlinkSync(dst) === path.join(HOME, ".claude", "skills", s)) fs.unlinkSync(dst);
+      } catch {}
+    }
+    return;
+  }
   for (const s of cfg.skills ?? []) {
     const src = path.join(HOME, ".claude", "skills", s);
     const dst = path.join(dir, s);
@@ -161,7 +176,7 @@ function bootPrompt(cfg, reason) {
 function startBrain(cfg, rt, reason) {
   writeSettings(cfg);
   const name = brainName(cfg.name);
-  const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, title: `bot ${cfg.name}`, prompt: bootPrompt(cfg, reason) });
+  const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, effort: cfg.brain.effort, title: `bot ${cfg.name}`, prompt: bootPrompt(cfg, reason) });
   const r = hc.run(argv, {
     name,
     cwd: botDir(cfg.name),
@@ -285,6 +300,28 @@ function lock() {
   return release;
 }
 
+// 首次进新文件夹时 Claude Code 会问两件事：信任这个文件夹、允许 CLAUDE.md 导入外部文件。
+// 全开模式的 bot 由守护进程替用户点“是”（用户选了全开，就是不想被这些框拦住）；受限模式照旧等用户自己点。
+export const FIRST_RUN_DIALOGS = ["Yes, I trust this folder", "Yes, allow external imports"];
+export function pickDialog(screen) {
+  const yes = FIRST_RUN_DIALOGS.find((y) => screen.includes(y));
+  if (!yes) return null;
+  return { yes, selected: screen.includes(`❯ ${yes}`) };
+}
+function answerFirstRunDialogs(cfg, address) {
+  let screen = hc.read(address, 40);
+  const d = pickDialog(screen);
+  if (!d) return;
+  if (!d.selected) {
+    hc.keys(address, "down");
+    screen = hc.read(address, 40);
+  }
+  if (pickDialog(screen)?.selected) {
+    hc.keys(address, "enter");
+    store.log(cfg.name, `auto-answered first-run dialog: ${d.yes}`);
+  }
+}
+
 export function tickBot(name, terminals, now = Date.now()) {
   const cfg = store.loadConfig(name);
   const live = terminals.filter((t) => t.state === "live");
@@ -296,11 +333,35 @@ export function tickBot(name, terminals, now = Date.now()) {
   const prev = store.loadRuntime(name);
   const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now });
   apply(cfg, rt, actions, { brain });
+  if (brain && !brain.status && isOpen(cfg)) {
+    try {
+      answerFirstRunDialogs(cfg, brain.address);
+    } catch {}
+  }
   // 新起的 brain 这一轮还不在 terminals 里：给界面一个占位
   const shownBrain = brain ?? (rt.brainAddress && actions.some((a) => a.type === "start") ? { address: rt.brainAddress, status: "starting" } : null);
   store.saveRuntime(name, rt);
   writeUiState(cfg, rt, { brain: actions.some((a) => a.type === "kill-brain") ? null : shownBrain, workers, inbox: store.inboxItems(name) });
   return actions;
+}
+
+// 改了 bot.json / CLAUDE.md / 技能后用：只换大脑（worker 不随大脑结束），新大脑读新配置。
+export function restartBrain(name, { force = false } = {}) {
+  const unlock = lock();
+  if (!unlock) throw new Error("守护进程正在对账，过几秒再试");
+  try {
+    const brain = hc.ls({ all: true }).find((t) => t.state === "live" && t.name === brainName(name));
+    if (brain) {
+      if (brain.status === "working" && !force) throw new Error(`大脑 ${brain.address} 正在干活。等它停下再重启，或者加 --force（这一轮会断掉，worker 不受影响）`);
+      const rt = store.loadRuntime(name);
+      rt.restartReason = "用户改了配置，要求重启";
+      store.saveRuntime(name, rt);
+      hc.killAndRemove(brain.address);
+    }
+    return tickBot(name, hc.ls({ all: true })).map((a) => a.type);
+  } finally {
+    unlock();
+  }
 }
 
 export function tick(only) {

@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
 import { BOTS_HOME, REPO, HOME, CLI, NODE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf } from "./paths.mjs";
-import { tick, heartbeat, writeSettings } from "./supervisor.mjs";
-import { claudeArgv } from "./settings.mjs";
+import { tick, heartbeat, writeSettings, restartBrain } from "./supervisor.mjs";
+import { claudeArgv, EFFORTS } from "./settings.mjs";
 
 const HELP = `bot — Herdr 里常驻的 Claude Code bot
 
@@ -14,6 +14,7 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot status <bot>                 一个 bot 的详细状态
   bot new <bot> [--template example]  从模板建一个 bot（~/bots/<bot>/）；模板在 templates/ 或 ~/bots/.templates/
   bot start <bot> | stop <bot>     启用 / 停用（停用会结束它的 brain 和 worker）
+  bot restart <bot> [--force]      只换大脑，让改过的 bot.json / CLAUDE.md / 技能生效（worker 不受影响）
   bot send <bot> <话…>             给 bot 留一条消息（进 inbox，守护进程叫醒它）
   bot approve <bot> <id> [--note 话] | reject <bot> <id> [--note 话]
   bot seen <bot> <outbox id…>      把发件箱的报告标成已读
@@ -22,7 +23,7 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot install | uninstall          装 / 卸 launchd 守护和左栏插件
 
 brain 专用：
-  bot worker <bot> <任务名> --brief <runs/…/brief.md> [--model sonnet]
+  bot worker <bot> <任务名> --brief <runs/…/brief.md> [--model sonnet] [--effort medium]
   bot workers <bot>                列出 worker
   bot reap <bot> <任务名>          收掉一个 worker
   bot tell <bot> <任务名> <话…>    给自己的 worker 补一句
@@ -72,9 +73,12 @@ function ago(ms) {
 function status(name) {
   const s = store.readJson(internal(name, "state.json"), {});
   const sup = store.readJson(SUPERVISOR_FILE, null);
+  const cfg = store.loadConfig(name);
+  const m = (r) => `${r.model}${r.effort ? `/${r.effort}` : ""}${r.effort && !EFFORTS.includes(r.effort) ? `（⚠ effort 只能是 ${EFFORTS.join("/")}，现在被忽略）` : ""}`;
   const lines = [
     `${s.avatar ?? ""} ${s.title ?? name}（${name}）${s.enabled === false ? " — 已停用" : ""}`,
     `  brain：${s.brain ? `${s.brain.address} ${s.brain.status ?? "?"}，启动于 ${ago(s.brain.startedMs)}` : "没在跑"}`,
+    `  模型：大脑 ${m(cfg.brain)} · worker ${m(cfg.workers)}${cfg.brain.remote ? " · 手机可见" : ""}`,
     `  在干嘛：${s.now || "-"}`,
     `  worker：${s.workers?.length ? s.workers.map((w) => `${w.name}(${w.status ?? "?"})`).join(" ") : "无"}`,
     `  收件箱 ${s.inbox ?? 0} · 待批 ${s.approvals?.length ?? 0} · 未读报告 ${s.unread ?? 0}`,
@@ -167,7 +171,7 @@ function launchWorker(cfg, bot, task, name, brief, brain, opt) {
     `- 做完写交接文件 ${handover}：做了什么、产出在哪、跑了哪些检查和真实结果、没验证的、需要大脑决定的。最后一行行首写 \`${task.toUpperCase()}-READY <一句话结论>\`。`,
     `- 然后执行 ${CLI} report ${bot} ${task} "READY ${handover}"。卡住了也用它说清卡在哪（"BLOCKED 原因"）。回报进大脑的收件箱，大脑会被叫醒。`,
   ].join("\n");
-  const argv = claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, title: `${bot}/${task}`, prompt });
+  const argv = claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, effort: opt.effort || cfg.workers.effort, title: `${bot}/${task}`, prompt });
   // outliveParent：大脑换会话或崩了，worker 照样干完；回报走收件箱，不依赖大脑还是同一个终端。
   const r = hc.run(argv, { name, cwd: botDir(bot), parent: brain, outliveParent: true, labels: { "bot.name": bot, "bot.role": "worker", "bot.task": task } });
   store.appendState(bot, `派出 worker ${name}（${opt.model || cfg.workers.model}）简报 ${path.relative(botDir(bot), brief)} → ${r?.address}`);
@@ -305,6 +309,9 @@ export async function main(argv) {
       break;
     case "new":
       newBot(need(pos[0], "bot 名字"), opt.template || "example");
+      break;
+    case "restart":
+      console.log(JSON.stringify(restartBrain(mustExist(pos[0]), { force: opt.force === true })));
       break;
     case "start":
     case "stop":

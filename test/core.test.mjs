@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
 import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
 import { brainSettings, workerSettings, claudeArgv } from "../src/settings.mjs";
+import path from "node:path";
 
 const at = (s) => new Date(s).getTime();
 const MIN = 60000;
@@ -139,8 +140,8 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
     assert.ok(s.deny.includes("Bash(hc *)"));
     assert.ok(!s.allow.some((a) => /^Bash\((find|rg|hc|mv|yt-dlp) /.test(a)), "能执行命令或越界写文件的不放");
     for (const f of ["CLAUDE.md", "CLAUDE.local.md", "**/CLAUDE.md", ".claude/**"]) {
-      assert.ok(s.deny.includes(`Write(~/bots/yt/${f})`) || s.deny.some((d) => d.endsWith(`/yt/${f})`) && d.startsWith("Write(")), `家目录 ${f}`);
-      assert.ok(s.deny.includes(`Write(~/x/reviews/${f})`), `可写目录 ${f}`);
+      assert.ok(s.deny.some((d) => d.endsWith(`/yt/${f})`) && d.startsWith("Edit(")), `家目录 ${f}`);
+      assert.ok(s.deny.includes(`Edit(~/x/reviews/${f})`), `可写目录 ${f}`);
     }
   }
 });
@@ -192,4 +193,69 @@ test("启动参数：--add-dir 后面紧跟 -n，提示词在最后", () => {
   assert.equal(argv[argv.length - 3], "-n");
   assert.equal(new Set(argv.slice(i + 1, argv.length - 3)).size, argv.length - 4 - i, "目录去重");
   assert.ok(argv.includes("--strict-mcp-config") && argv.includes("dontAsk"));
+});
+
+test("禁令不写 Write(...)（Edit 禁令已经拦 Write）", () => {
+  for (const s of [brainSettings(cfg), workerSettings(cfg)]) assert.ok(!s.permissions.deny.some((d) => d.startsWith("Write(")));
+});
+
+test("Remote Control：只在 brain.remote 打开时给大脑加，worker 永远不加", () => {
+  const off = claudeArgv(cfg, "brain", { model: "opus", title: "t", prompt: "p" });
+  assert.ok(!off.includes("--remote-control"));
+  const c = { ...cfg, title: "测试", avatar: "🤖", brain: { ...cfg.brain, remote: true }, permissions: { brainWritable: ["~/x/d"] } };
+  const on = claudeArgv(c, "brain", { model: "opus", title: "t", prompt: "p" });
+  const i = on.indexOf("--remote-control");
+  assert.ok(i > 0 && on[i + 1] === "🤖 测试 · bot");
+  assert.ok(i < on.indexOf("--add-dir"), "名字不能被 --add-dir 吞掉");
+  assert.ok(!claudeArgv(c, "worker", { model: "sonnet", title: "t", prompt: "p" }).includes("--remote-control"));
+});
+
+test("effort：写了就带 --effort，写错的忽略", () => {
+  const a = claudeArgv(cfg, "brain", { model: "opus", effort: "medium", title: "t", prompt: "p" });
+  assert.deepEqual(a.slice(3, 7), ["--model", "opus", "--effort", "medium"]);
+  assert.ok(!claudeArgv(cfg, "brain", { model: "opus", effort: "mid", title: "t", prompt: "p" }).includes("--effort"));
+  assert.ok(!claudeArgv(cfg, "brain", { model: "opus", title: "t", prompt: "p" }).includes("--effort"));
+});
+
+test("bot restart：手动重启不算崩溃，退避中也照样起", () => {
+  const now = 10_000_000;
+  const rt = { starts: [now - 1000, now - 2000, now - 3000], backoffUntil: now + 60_000, brainStartedMs: now - 5000, restartReason: "用户改了配置，要求重启" };
+  const { actions, rt: out } = decide({ cfg, rt, brain: null, now });
+  const start = actions.find((a) => a.type === "start");
+  assert.ok(start && start.reason === "用户改了配置，要求重启");
+  assert.equal(out.starts.length, 3, "没多记一次启动");
+  assert.equal(out.restartReason, null);
+  assert.equal(out.backoffUntil, null);
+});
+
+test("open 模式：加载用户设置、跳过确认、不限 MCP；只留自己写的 extraDeny；默认仍是锁死的", () => {
+  const c = { ...cfg, permissions: { mode: "open", extraDeny: ["Edit(~/x.md)"] }, settings: { enabledPlugins: { "telegram@claude-plugins-official": false } } };
+  for (const s of [brainSettings(c), workerSettings(c)]) {
+    assert.equal(s.permissions.defaultMode, "bypassPermissions");
+    assert.deepEqual(s.permissions.deny, ["Edit(~/x.md)"]);
+    assert.equal(s.permissions.allow, undefined);
+    assert.equal(s.enabledPlugins["telegram@claude-plugins-official"], false);
+  }
+  for (const role of ["brain", "worker"]) {
+    const a = claudeArgv(c, role, { model: "opus", title: "t", prompt: "p" });
+    assert.equal(a[a.indexOf("--setting-sources") + 1], "user,project,local");
+    assert.equal(a[a.indexOf("--permission-mode") + 1], "bypassPermissions");
+    assert.ok(!a.includes("--strict-mcp-config"));
+  }
+  const locked = claudeArgv(cfg, "worker", { model: "sonnet", title: "t", prompt: "p" });
+  assert.ok(locked.includes("dontAsk") && locked.includes("--strict-mcp-config") && locked.includes("project,local"));
+  assert.equal(brainSettings(cfg).permissions.defaultMode, "dontAsk");
+});
+
+test("启动命令先把 claude 所在目录放进 PATH", () => {
+  const a = claudeArgv(cfg, "worker", { model: "sonnet", title: "t", prompt: "p" });
+  assert.equal(a[0], "/usr/bin/env");
+  assert.ok(a[1].startsWith(`PATH=${path.dirname(a[2])}:`));
+});
+
+test("首次启动的确认框：认得出、知道选中的是不是“是”", async () => {
+  const { pickDialog } = await import("../src/supervisor.mjs");
+  assert.equal(pickDialog("✻ Wrangling…"), null);
+  assert.deepEqual(pickDialog(" ❯ No, exit\n   Yes, I trust this folder"), { yes: "Yes, I trust this folder", selected: false });
+  assert.deepEqual(pickDialog("   No, disable external imports\n  ❯ Yes, allow external imports"), { yes: "Yes, allow external imports", selected: true });
 });

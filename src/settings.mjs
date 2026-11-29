@@ -2,6 +2,7 @@
 // 只加载 project/local 设置（不吃用户全局设置里不限路径的 Write、git commit 等放行），
 // 用 dontAsk：白名单外的操作直接拒绝，不弹批准框，所以 bot 永远不会卡在“等人点”上。
 // 这是安全边界：bot 会读网页、评论这类外来文字，里面可能藏着指令。
+// 例外：bot.json 写 "permissions": { "mode": "open" } 就不设边界，见 isOpen。
 import path from "node:path";
 import { CLI, CLAUDE, HOME, botDir, internal, expandHome } from "./paths.mjs";
 
@@ -61,9 +62,10 @@ function commonDeny(cfg) {
     "mcp__claude-in-chrome",
     "mcp__claude_ai_Gmail",
     "mcp__plugin_telegram_telegram",
-    ...["bot.json", "PROTOCOL.md", ".bot/**"].flatMap((f) => [`Edit(${fp(dir)}/${f})`, `Write(${fp(dir)}/${f})`]),
-    ...roots.flatMap((r) => AUTOLOADED.flatMap((f) => [`Edit(${r}/${f})`, `Write(${r}/${f})`])),
-    ...SECRET_FILES.flatMap((f) => [`Edit(${f})`, `Write(${f})`]),
+    // 禁令只写 Edit(...)：Claude Code 的 Edit 禁令同时拦 Write，写 Write(...) 会报 "never matches"
+    ...["bot.json", "PROTOCOL.md", ".bot/**"].map((f) => `Edit(${fp(dir)}/${f})`),
+    ...roots.flatMap((r) => AUTOLOADED.map((f) => `Edit(${r}/${f})`)),
+    ...SECRET_FILES.map((f) => `Edit(${f})`),
     ...SECRET_READ.map((f) => `Read(${f})`),
     ...(cfg.permissions?.extraDeny ?? []), // bot.json 里自己加的禁令（比如不许改某些说明文件）
   ];
@@ -78,9 +80,20 @@ const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "g
 // brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
 export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify"];
 
+// "open"：和你自己开的 Claude Code 一样——加载你的全局设置、MCP、插件和技能，跳过所有权限确认。
+// 只留 bot.json 里自己写的 extraDeny 和 hooks（以及你全局设置里本来就有的钩子）。
+export const isOpen = (cfg) => cfg.permissions?.mode === "open";
+const openSettings = (cfg) => ({
+  ...(cfg.settings ?? {}),
+  permissions: { defaultMode: "bypassPermissions", deny: [...(cfg.permissions?.extraDeny ?? [])] },
+  ...hooksOf(cfg),
+});
+
 export function brainSettings(cfg) {
+  if (isOpen(cfg)) return openSettings(cfg);
   const p = cfg.permissions ?? {};
   return {
+    ...(cfg.settings ?? {}),
     permissions: {
       defaultMode: "dontAsk",
       allow: [
@@ -99,9 +112,11 @@ export function brainSettings(cfg) {
 }
 
 export function workerSettings(cfg) {
+  if (isOpen(cfg)) return openSettings(cfg);
   const dir = botDir(cfg.name);
   const p = cfg.permissions ?? {};
   return {
+    ...(cfg.settings ?? {}),
     permissions: {
       defaultMode: "dontAsk",
       allow: [
@@ -122,19 +137,31 @@ export function workerSettings(cfg) {
 }
 
 /** claude 的启动参数。--add-dir 是可变参数，后面必须紧跟一个普通选项（-n）再放提示词。 */
-export function claudeArgv(cfg, role, { model, title, prompt }) {
+// Remote Control 会话名：出现在 claude.ai/code 和手机 App 的会话列表里
+export const remoteName = (cfg) => `${cfg.avatar ? cfg.avatar + " " : ""}${cfg.title || cfg.name} · bot`;
+
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+export function claudeArgv(cfg, role, { model, effort, title, prompt }) {
   const extra = writableDirs(cfg, role);
+  const open = isOpen(cfg);
   return [
+    // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
+    // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。
+    "/usr/bin/env",
+    `PATH=${path.dirname(CLAUDE)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     CLAUDE,
     "--model",
     model,
+    ...(EFFORTS.includes(effort) ? ["--effort", effort] : []), // 写错的值忽略，bot status 会提示
     "--setting-sources",
-    "project,local",
+    open ? "user,project,local" : "project,local",
     "--settings",
     internal(cfg.name, `${role}-settings.json`),
     "--permission-mode",
-    "dontAsk",
-    "--strict-mcp-config",
+    open ? "bypassPermissions" : "dontAsk",
+    ...(open ? [] : ["--strict-mcp-config"]),
+    ...(role === "brain" && cfg.brain?.remote ? ["--remote-control", remoteName(cfg)] : []),
     ...(extra.length ? ["--add-dir", ...extra] : []),
     "-n",
     title,

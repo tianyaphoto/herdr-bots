@@ -70,6 +70,7 @@ export const send = (t, text) => call(["send", t, text], { timeout: 90000 });
 export const kill = (t) => call(["kill", t]);
 export const rm = (t) => call(["rm", t]);
 export const label = (t, kv) => call(["label", t, ...Object.entries(kv).map(([k, v]) => `${k}=${v}`)]);
+export const keys = (t, ...k) => call(["keys", t, ...k]);
 export const read = (t, lines = 60) => call(["read", t, "--lines", String(lines)], { json: false });
 
 /** 结束并删掉一个终端，已经没了也不报错。 */
