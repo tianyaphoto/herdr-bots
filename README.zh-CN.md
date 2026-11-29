@@ -109,6 +109,7 @@ bot stop digest                               # 停用（连 worker 一起结束
 ```jsonc
 {
   "title": "每日简报", "avatar": "📰", "enabled": true,
+  "lang": "zh",                     // "zh"（默认）| "en"：bot 拿到的协议、通知和起步文件用哪种语言
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
   // model：opus / sonnet / haiku 或完整模型 id；effort：low / medium / high / xhigh / max，不写用 Claude Code 默认
   // rotateHours：会话跑满多少小时、闲着时换新；remote：见「在手机上看 bot」

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Always-on Claude Code bots for [Herdr](https://herdr.dev). Each bot gets its own Herdr space, home folder, memory and permissions. It wakes on events (schedules, messages from you, reports from its workers), decides what to do, delegates to worker agents, and asks you before anything outward-facing. A supervisor that spends no tokens keeps it alive 24/7, and a sidebar mod shows every bot, what it's doing, and what needs your decision.
 
-The code is plain Node.js with no dependencies. The shared bot protocol (`templates/common/PROTOCOL.md`) and the example bot are written in Chinese; Claude follows them fine either way, and you can translate them for your own bots.
+The code is plain Node.js with no dependencies. Set `"lang": "en"` in a bot's `bot.json` and it gets the English protocol (`templates/common-en/PROTOCOL.md`), English notices and English starter files; the default is Chinese. `bot status` and `bot list` follow `BOT_LANG=en`. The bundled example bot is written in Chinese.
 
 ## How it fits together
 
@@ -109,6 +109,7 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
 ```jsonc
 {
   "title": "Daily digest", "avatar": "📰", "enabled": true,
+  "lang": "en",                     // "en" | "zh" (default): language of the protocol, notices and starter files the bot gets
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
   // model: opus / sonnet / haiku or a full model id; effort: low / medium / high / xhigh / max (omit for Claude Code's default)
   // rotateHours: replace the session after this many hours, when idle; remote: see "Watch a bot from your phone"
