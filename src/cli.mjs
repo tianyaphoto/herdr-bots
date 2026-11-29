@@ -149,12 +149,13 @@ function createBot(name, desc) {
   const guide = path.join(REPO, "docs", "creating-bots.md");
   const prompt = [
     `You are the herdr-bots bot-creation wizard. Read ${guide} in full first and follow it step by step. Talk to the user in the language they use.`,
+    `The bots home folder (BOTS_HOME) is ${BOTS_HOME}: write the template to ${path.join(BOTS_HOME, ".templates")}/<name>/ and the bot will live in ${BOTS_HOME}/<name>/.`,
     name ? `The user wants the bot to be called: ${name}.` : "",
     desc ? `What the user wants the bot to do: ${desc}` : "The user hasn't said what the bot should do yet; start by asking.",
   ].filter(Boolean).join("\n");
   fs.mkdirSync(BOTS_HOME, { recursive: true });
   // 在用户当前目录起（多半已被 Claude Code 信任过，不会弹“信任这个文件夹”）；模板和 bot 用绝对路径写进 BOTS_HOME。
-  const r = spawnSync(CLAUDE, ["--permission-mode", "bypassPermissions", "--add-dir", REPO, "--add-dir", BOTS_HOME, "-n", "bot create", prompt], { stdio: "inherit", cwd: process.cwd() });
+  const r = spawnSync(CLAUDE, ["--permission-mode", "bypassPermissions", "--add-dir", REPO, "--add-dir", BOTS_HOME, "-n", "bot create", prompt], { stdio: "inherit", cwd: process.cwd(), env: { ...process.env, BOTS_HOME } });
   process.exitCode = r.status ?? 1;
 }
 

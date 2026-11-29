@@ -4,6 +4,8 @@ You are helping the user create a new always-on bot with herdr-bots. Work throug
 
 The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by absolute path.
 
+**Bots home folder**: your prompt says where it is (the `BOTS_HOME` environment variable; default `~/bots`). Below it is written as `$BOTS_HOME`. Always use the real path from your prompt, never assume `~/bots`, and keep `BOTS_HOME` set when you run `bot` commands.
+
 ## 1. Understand the job
 
 - If the user already described the bot, restate it in one or two sentences and move on.
@@ -16,7 +18,7 @@ The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by abso
 
 ## 2. Pick the basics
 
-- **Name**: lowercase letters and digits, starting with a letter, at most 20 characters (`digest`, `ytops`, `history`). It must not already exist in `~/bots/`.
+- **Name**: lowercase letters and digits, starting with a letter, at most 20 characters (`digest`, `ytops`, `history`). It must not already exist in `$BOTS_HOME/`.
 - **Title and avatar**: a short human title and one emoji.
 - **Models**: brain `opus` with `effort: "medium"`; workers `sonnet`, `max: 3`.
 - **Permissions**: leave the default (open mode: the bot gets the user's own Claude Code setup and skips permission prompts). Use `"mode": "locked"` only if the user asks for a sandboxed bot or the bot will read a lot of untrusted input with no need for the user's tools. If you use locked mode, list exactly what it needs (`brainWritable`, `workerWritable`, `workerBash`, `workerWeb`) and nothing more.
@@ -25,7 +27,7 @@ The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by abso
 
 ## 3. Write the template
 
-Write a private template at `~/bots/.templates/<name>/`:
+Write a private template at `$BOTS_HOME/.templates/<name>/`:
 
 **`bot.json`**
 
@@ -76,7 +78,7 @@ bot start <name>
 
 - Wait about 30 seconds, then run `bot status <name>`. The brain should be `working` or `done`, and the "now" line should describe something real.
 - Read the brain's screen with `hc read bot-<name> --lines 40`. If it's stuck on a dialog (trust this folder / allow external imports), open-mode bots get it answered by the supervisor within a minute; locked-mode bots need the user to answer it in the bot's Herdr space. Say which.
-- Look at what it did in its first round: `STATE.md`, `approvals/`, `runs/`. If it filed an approval the user wouldn't want, the persona still has a gate in it: fix the persona in `~/bots/<name>/CLAUDE.md` (and the template), then `bot restart <name>`.
+- Look at what it did in its first round: `STATE.md`, `approvals/`, `runs/`. If it filed an approval the user wouldn't want, the persona still has a gate in it: fix the persona in `$BOTS_HOME/<name>/CLAUDE.md` (and the template), then `bot restart <name>`.
 - Run `bot doctor` and make sure the new bot shows no problems.
 
-Only then tell the user it's done. Report what the bot does and when, the choices you made for them (models, permissions, schedule, any plugins turned off), where the template lives, and how to change it later (edit `~/bots/<name>/CLAUDE.md` or `bot.json`, then `bot restart <name>`).
+Only then tell the user it's done. Report what the bot does and when, the choices you made for them (models, permissions, schedule, any plugins turned off), where the template lives, and how to change it later (edit `$BOTS_HOME/<name>/CLAUDE.md` or `bot.json`, then `bot restart <name>`).
