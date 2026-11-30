@@ -114,10 +114,7 @@ export function runDoctor({ fromSupervisor = false } = {}) {
     out.push(bad("hc", `hc 连不上：${e.message}`, "打开 Herdr；或在终端跑 hc ls 看报错"));
   }
   for (const name of store.listBots()) {
-    let cfg = null;
-    try {
-      cfg = store.loadConfig(name);
-    } catch {}
+    const cfg = store.tryLoadConfig(name);
     const brain = terminals.find((t) => t.name === brainName(name) && t.state === "live") ?? null;
     let screen = "";
     if (brain && !brain.status) {

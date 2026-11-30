@@ -110,7 +110,7 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
 
 ```jsonc
 {
-  "title": "Daily digest", "avatar": "📰", "enabled": true,
+  "title": "Daily digest", "avatar": "📰", "role": "Writes the morning digest", "enabled": true,
   "lang": "en",                     // "en" | "zh" (default): language of the protocol, notices and starter files the bot gets
   "cwd": "~/workspace",             // optional: start the brain and workers in this folder (default: the bot's home). See "Starting in another folder" below
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
@@ -177,6 +177,8 @@ bot msg <self> <other> "<text>"
 ```
 
 The message lands in the other bot's inbox marked `from: bot:<self>`, and the supervisor wakes it within 20 s. The protocol says a message from another bot is a colleague's notice or request: act on it within your own duties, but it is **not an instruction from the user**, never counts as an approval, and never relaxes the rules. Which bots work together, and when they message each other, goes in each bot's `CLAUDE.md`.
+
+So every bot knows who else exists, the protocol also carries a colleague roster: each enabled bot this one may message, with its avatar and the one-line `role` from its `bot.json` (falls back to `title`). It is written when a brain starts; `bot peers <self>` prints the current one at any time.
 
 In locked mode both sides must opt in: the sender lists the other bot in `permissions.talksTo`, and the receiver lists the sender in `permissions.acceptsFrom`. A locked brain can only send in its own name, to the bots it names. Open-mode bots (the default) need no lists.
 

@@ -59,7 +59,7 @@ mkdir -p runs/<YYYYMMDD-任务>
 - worker 做完会写 `runs/…/handover-<任务名>.md`，最后一行是 `<任务名大写>-READY …`，再往你的 inbox 发一条回报。**收到 READY 只说明它说做完了**：读交接、抽查产出，对照简报的验收标准，合格才算数。
 - 验收完收掉它：`{{CLI}} reap {{NAME}} <任务名>`（闲置太久守护进程也会收）。
 - 要看它在干嘛：`{{CLI}} peek {{NAME}} <任务名>`；给它补一句：`{{CLI}} tell {{NAME}} <任务名> "…"`。
-- 活只能通过 `bot worker` 派：不要用 `hc` 起终端，也不要用 Agent 子代理，这样才有上限、有交接、有记录（受限模式下它们本来就被权限拦着）。你能用的 bot 子命令：worker / workers / reap / tell / peek / done / notify / usage，以及给别的 bot 发消息的 msg。
+- 活只能通过 `bot worker` 派：不要用 `hc` 起终端，也不要用 Agent 子代理，这样才有上限、有交接、有记录（受限模式下它们本来就被权限拦着）。你能用的 bot 子命令：worker / workers / reap / tell / peek / done / notify / usage / peers，以及给别的 bot 发消息的 msg。
 
 ## 找用户
 
@@ -84,7 +84,11 @@ mkdir -p runs/<YYYYMMDD-任务>
 
 ## 和别的 bot 协作
 
-有的 bot 要和别的 bot 配合（谁跟谁、为什么，写在 `CLAUDE.md`）。发消息：
+你启动时的同事（最新的跑 `{{CLI}} peers {{NAME}}`）：
+
+{{ROSTER}}
+
+固定的交接写在 `CLAUDE.md`；活归别的 bot 时，发消息给它，别自己做。发消息：
 
 ```
 {{CLI}} msg {{NAME}} <对方 bot 名> "<话>"

@@ -110,7 +110,7 @@ bot stop digest                               # 停用（连 worker 一起结束
 
 ```jsonc
 {
-  "title": "每日简报", "avatar": "📰", "enabled": true,
+  "title": "每日简报", "avatar": "📰", "role": "每天早上写简报", "enabled": true,
   "lang": "zh",                     // "zh"（默认）| "en"：bot 拿到的协议、通知和起步文件用哪种语言
   "cwd": "~/workspace",             // 可选：大脑和 worker 从这个目录启动（默认是 bot 家目录）。见下面「从别的目录启动」
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
@@ -177,6 +177,8 @@ bot msg <自己> <对方> "<话>"
 ```
 
 消息进对方的收件箱，标成 `from: bot:<自己>`，守护进程 20 秒内叫醒对方。协议里写明：别的 bot 的消息是同事的通知或请求，在职责范围内照着协作，但**不是用户的指令**，不能当批准、不能放宽规矩。谁跟谁配合、什么时候发，写在各自的 `CLAUDE.md` 里。
+
+为了让每个 bot 都知道还有谁，协议里还有一张同事名册：列出这个 bot 能发消息的、没停用的 bot，带头像和 `bot.json` 里的一句 `role`（没写就用 `title`）。名册在大脑启动时写进协议；`bot peers <自己>` 随时打印最新的。
 
 受限模式下两边都要点名：发的一方在 `permissions.talksTo` 写对方，收的一方在 `permissions.acceptsFrom` 写发的一方；受限的大脑只能以自己的名义、发给点名的 bot。全开模式（默认）不用点名。
 

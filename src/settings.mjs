@@ -91,7 +91,7 @@ const hooksOf = (cfg) => {
 const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "grep *", "test *", "du *", "jq *", "mkdir *"];
 
 // brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
-export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify", "usage"];
+export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify", "usage", "peers"];
 
 // 夜间整理记忆的会话：不管 bot 是不是全开，都只能读、只能改 memory/ 和写一份 outbox 报告，不能跑命令、不能联网。
 // 它要读 STATE.md 和记忆里抄来的外来文字，权限收紧才放心让它半夜自己跑。

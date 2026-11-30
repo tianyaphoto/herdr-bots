@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
 import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf } from "./paths.mjs";
-import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow } from "./supervisor.mjs";
+import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow, roster } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
 import * as usage from "./usage.mjs";
@@ -39,6 +39,7 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
 brain 专用：
   bot worker <bot> <任务名> --brief <runs/…/brief.md> [--model sonnet] [--effort medium]
   bot workers <bot>                列出 worker
+  bot peers <bot>                  列出能发消息的同事 bot 和职责
   bot reap <bot> <任务名>          收掉一个 worker
   bot tell <bot> <任务名> <话…>    给自己的 worker 补一句
   bot peek <bot> <任务名> [--lines 60]  看自己的 worker 的屏幕
@@ -507,6 +508,9 @@ export async function main(argv) {
       break;
     case "worker":
       startWorker(mustExist(pos[0]), pos[1], opt);
+      break;
+    case "peers":
+      console.log(roster(store.loadConfig(mustExist(pos[0]))));
       break;
     case "workers":
       for (const t of hc.ls().filter((t) => isWorkerOf(mustExist(pos[0]), t.name))) console.log(`${t.name}\t${t.address}\t${t.status ?? "-"}`);

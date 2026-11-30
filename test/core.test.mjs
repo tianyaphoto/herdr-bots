@@ -132,7 +132,7 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
   const w = workerSettings(c).permissions;
   const botRules = (list) => list.filter((a) => a.includes("/bin/bot"));
   // brain：只有 worker/workers/reap/tell/peek/done/notify，且第二个词必须是自己的名字
-  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify|usage) yt( \*)?\)$/, r);
+  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify|usage|peers) yt( \*)?\)$/, r);
   assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|feedback|new|start|stop|install|report) /.test(r)));
   // worker：只能 report 给自己的 bot
   assert.deepEqual(botRules(w.allow), [w.allow.find((a) => a.includes("/bin/bot report yt *"))]);

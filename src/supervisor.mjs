@@ -8,7 +8,7 @@ import * as hc from "./hc.mjs";
 import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
-import { brainSettings, workerSettings, claudeArgv, isOpen, workDir, startsAway } from "./settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, isOpen, workDir, startsAway, messageBlocked } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
@@ -288,8 +288,19 @@ function ensureSkills(cfg) {
 
 // PROTOCOL.md 归框架管：每次写设置（大脑启动）时从 templates/common 刷新，框架改了协议，已有的 bot 也跟着更新。
 // away：这个 bot 不在家目录启动时的启动目录。协议里的相对路径都是相对家目录写的，开头加一段说明。
-export function renderProtocol(name, lang, away = null) {
-  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME };
+// 同事名册：这个 bot 现在能发消息的其他 bot（停用的不列，messageBlocked 也排除了自己），每个一行“名字 + 头像 + 职责”。
+// 职责取 bot.json 的 role，没写就用 title。启动时写进 PROTOCOL.md，大脑也能随时 bot peers 查最新的。
+export function roster(me) {
+  const lines = store
+    .listBots()
+    .map(store.tryLoadConfig)
+    .filter((cfg) => cfg && cfg.enabled !== false && !messageBlocked(me, cfg))
+    .map((cfg) => ["-", `\`${cfg.name}\``, cfg.avatar, cfg.role || cfg.title].filter(Boolean).join(" "));
+  return lines.length ? lines.join("\n") : tr(me.lang).rosterEmpty;
+}
+
+export function renderProtocol(name, lang, away = null, cfg = store.withDefaults(name, { lang })) {
+  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg) };
   let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
   if (away) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
@@ -297,7 +308,7 @@ export function renderProtocol(name, lang, away = null) {
 }
 
 export function writeSettings(cfg) {
-  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang, startsAway(cfg) ? workDir(cfg) : null));
+  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang, startsAway(cfg) ? workDir(cfg) : null, cfg));
   store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
   store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
   ensureSkills(cfg);

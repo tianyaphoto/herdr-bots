@@ -19,7 +19,7 @@ The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by abso
 ## 2. Pick the basics
 
 - **Name**: lowercase letters and digits, starting with a letter, at most 20 characters (`digest`, `ytops`, `history`). It must not already exist in `$BOTS_HOME/`.
-- **Title and avatar**: a short human title and one emoji.
+- **Title, avatar and role**: a short human title, one emoji, and a one-line `role` (what it does, what it takes from or hands to other bots). Every other bot sees the role in its colleague roster, so write it for them.
 - **Models**: brain `opus` with `effort: "medium"`; workers `sonnet`, `max: 3`.
 - **Permissions**: leave the default (open mode: the bot gets the user's own Claude Code setup and skips permission prompts). Use `"mode": "locked"` only if the user asks for a sandboxed bot or the bot will read a lot of untrusted input with no need for the user's tools. If you use locked mode, list exactly what it needs (`brainWritable`, `workerWritable`, `workerBash`, `workerWeb`) and nothing more.
 - **Plugins that compete for messages**: if the user has chat plugins enabled that poll for incoming messages (for example the Telegram plugin), turn them off for the bot in `settings.enabledPlugins`. Otherwise every bot session competes with the user for those messages. Check `~/.claude/settings.json` → `enabledPlugins`.
@@ -36,7 +36,7 @@ Write a private template at `$BOTS_HOME/.templates/<name>/`:
 
 ```json
 {
-  "title": "…", "avatar": "…", "enabled": true, "lang": "en",
+  "title": "…", "avatar": "…", "role": "One line: what this bot does", "enabled": true, "lang": "en",
   "brain": { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000, "remote": false },
   "workers": { "max": 3, "model": "sonnet", "reapIdleMinutes": 120 },
   "schedule": [ { "id": "…", "when": "daily 09:00", "task": "What to do when this fires (points at a section of CLAUDE.md)" } ],

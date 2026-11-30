@@ -1,6 +1,7 @@
 {
   "title": "每日简报",
   "avatar": "📰",
+  "role": "每天早上写简报",
   "enabled": true,
   "brain": {
     "model": "opus",

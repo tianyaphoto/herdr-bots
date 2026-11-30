@@ -57,6 +57,14 @@ export function loadConfig(name) {
   return withDefaults(name, cfg);
 }
 
+export function tryLoadConfig(name) {
+  try {
+    return loadConfig(name);
+  } catch {
+    return null;
+  }
+}
+
 export function saveConfigField(name, key, value) {
   const file = path.join(botDir(name), "bot.json");
   const cfg = readJson(file);

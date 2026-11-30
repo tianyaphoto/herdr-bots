@@ -59,7 +59,7 @@ mkdir -p runs/<YYYYMMDD-task>
 - When done, a worker writes `runs/…/handover-<task>.md`, whose last line is `<TASK>-READY …`, and reports to your inbox. **READY only means it says it's done**: read the handover, spot-check the output against the brief's criteria, and only then count it.
 - After verifying, reap it: `{{CLI}} reap {{NAME}} <task>` (the supervisor also reaps idle ones).
 - To see what it's doing: `{{CLI}} peek {{NAME}} <task>`; to add something: `{{CLI}} tell {{NAME}} <task> "…"`.
-- Work is only dispatched through `bot worker`: don't start terminals with `hc` and don't use Agent sub-agents, so there's a cap, a handover and a record (in locked mode they're blocked anyway). Your bot subcommands: worker / workers / reap / tell / peek / done / notify / usage, plus msg to message other bots.
+- Work is only dispatched through `bot worker`: don't start terminals with `hc` and don't use Agent sub-agents, so there's a cap, a handover and a record (in locked mode they're blocked anyway). Your bot subcommands: worker / workers / reap / tell / peek / done / notify / usage / peers, plus msg to message other bots.
 
 ## Reaching the user
 
@@ -84,7 +84,11 @@ mkdir -p runs/<YYYYMMDD-task>
 
 ## Working with other bots
 
-Some bots work with other bots (who and why is in `CLAUDE.md`). To send a message:
+Your colleagues when you started (run `{{CLI}} peers {{NAME}}` for the latest):
+
+{{ROSTER}}
+
+Fixed hand-offs are in `CLAUDE.md`; when a job belongs to another bot, message it instead of doing it yourself. To send a message:
 
 ```
 {{CLI}} msg {{NAME}} <other bot> "<text>"
