@@ -226,3 +226,25 @@ test("账本：同一次调用的多个内容块只算一次；按模型族分�
   L = usage.scan("yt", { now: Date.parse("2026-11-30T03:00:00Z") });
   assert.equal(L.days[day].haiku.calls, 2);
 });
+
+test("用量账本：从别的目录启动的 bot 只算登记过的会话，那个目录里用户自己的会话不算", () => {
+  const u = { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 5 };
+  const work = path.join(tmp, "work space");
+  const dir = path.join(process.env.CLAUDE_PROJECTS_DIR, usage.encodeDir(work));
+  fs.mkdirSync(path.join(dir, "brain1", "subagents"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "mine", "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "brain1.jsonl"), asst("a1", "claude-opus-5-5", u));
+  fs.writeFileSync(path.join(dir, "worker1.jsonl"), asst("a2", "claude-sonnet-5-5", u));
+  fs.writeFileSync(path.join(dir, "brain1", "subagents", "agent-1.jsonl"), asst("a3", "claude-haiku-5-5", u));
+  fs.writeFileSync(path.join(dir, "mine.jsonl"), asst("a4", "claude-opus-5-5", u)); // 用户自己在这个目录开的会话
+  fs.writeFileSync(path.join(dir, "mine", "subagents", "agent-1.jsonl"), asst("a5", "claude-opus-5-5", u));
+  const t = Date.parse("2026-11-30T03:00:00Z");
+  const day = usage.lastDays(1, t)[0];
+  assert.equal(usage.scan("eng", { now: t }).days[day], undefined, "没登记就什么都不算");
+  usage.noteSession("eng", "brain1", work);
+  usage.noteSession("eng", "worker1", work);
+  const L = usage.scan("eng", { now: t });
+  assert.deepEqual([L.days[day].opus.calls, L.days[day].sonnet.calls, L.days[day].haiku.calls], [1, 1, 1]);
+  assert.equal(Object.keys(L.files).length, 3);
+  assert.equal(usage.transcriptOf("brain1"), path.join(dir, "brain1.jsonl"), "找上下文长度用的记录也找得到");
+});

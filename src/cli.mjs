@@ -12,7 +12,7 @@ import * as usage from "./usage.mjs";
 import { onPre, onPost } from "./guard.mjs";
 import { tr, uiLang } from "./i18n.mjs";
 import { spawnSync } from "node:child_process";
-import { claudeArgv, EFFORTS, messageBlocked } from "./settings.mjs";
+import { claudeArgv, EFFORTS, messageBlocked, workDir } from "./settings.mjs";
 
 const HELP = `bot — Herdr 里常驻的 Claude Code bot
 
@@ -257,9 +257,12 @@ function launchWorker(cfg, bot, task, name, brief, brain, opt) {
     `- 做完写交接文件 ${handover}：做了什么、产出在哪、跑了哪些检查和真实结果、没验证的、需要大脑决定的。最后一行行首写 \`${task.toUpperCase()}-READY <一句话结论>\`。`,
     `- 然后执行 ${CLI} report ${bot} ${task} "READY ${handover}"。卡住了也用它说清卡在哪（"BLOCKED 原因"）。回报进大脑的收件箱，大脑会被叫醒。`,
   ].join("\n");
-  const argv = claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, effort: opt.effort || cfg.workers.effort, title: `${bot}/${task}`, prompt });
+  // 不在家目录启动的 bot：自己定会话 id 并登记，用量账本才认得出这个 worker
+  const session = { id: crypto.randomUUID() };
+  usage.noteSession(bot, session.id, workDir(cfg));
+  const argv = claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, effort: opt.effort || cfg.workers.effort, title: `${bot}/${task}`, prompt, session });
   // outliveParent：大脑换会话或崩了，worker 照样干完；回报走收件箱，不依赖大脑还是同一个终端。
-  const r = hc.run(argv, { name, cwd: botDir(bot), parent: brain, outliveParent: true, labels: { "bot.name": bot, "bot.role": "worker", "bot.task": task } });
+  const r = hc.run(argv, { name, cwd: workDir(cfg), parent: brain, outliveParent: true, labels: { "bot.name": bot, "bot.role": "worker", "bot.task": task } });
   store.appendState(bot, tr(cfg.lang).stDispatch(name, opt.model || cfg.workers.model, path.relative(botDir(bot), brief), r?.address));
   console.log(`已派出 ${name} → ${r?.address}。做完它会回报到 inbox/；交接文件 ${handover}`);
 }

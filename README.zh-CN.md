@@ -112,6 +112,7 @@ bot stop digest                               # 停用（连 worker 一起结束
 {
   "title": "每日简报", "avatar": "📰", "enabled": true,
   "lang": "zh",                     // "zh"（默认）| "en"：bot 拿到的协议、通知和起步文件用哪种语言
+  "cwd": "~/workspace",             // 可选：大脑和 worker 从这个目录启动（默认是 bot 家目录）。见下面「从别的目录启动」
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
                "sleepMinutes": 30, "remote": false },
   // model：opus / sonnet / haiku 或完整模型 id；effort：low / medium / high / xhigh / max，不写用 Claude Code 默认
@@ -159,6 +160,15 @@ bot 的一切都在 `~/bots/<名字>/`，直接改文件，然后 `bot restart <
 ### 在手机上看 bot（Remote Control）
 
 `bot.json` 里设 `"brain": { "remote": true }`，大脑启动时会带上 Claude Code 的 `--remote-control`，会话出现在 claude.ai/code 和 Claude 手机 App 的列表里，名字是「头像 标题 · bot」。在手机上能看它在干嘛，也能直接跟它说话（等于在终端里当面聊）。只给大脑开，worker 不开。改完 `bot restart` 生效；大脑每次换会话，手机上会是一个新会话。
+
+### 从别的目录启动（`cwd`）
+
+默认大脑和 worker 都从 bot 家目录启动。想让 bot 照着某个现成工作区的规矩干活（那里的 `CLAUDE.md`、项目设置、钩子），在 `bot.json` 写 `"cwd": "~/workspace"`：
+
+- 大脑和 worker 从那个目录启动，Claude Code 照常加载它的 `CLAUDE.md`；bot 的家用 `--add-dir` 加进来，人设（家目录的 `CLAUDE.md`）照样加载。
+- 协议开头会多一段说明：家还是 `~/bots/<名字>/`，`NOW.md`、`inbox/` 这些要写完整路径。人设里的路径也写完整。
+- 用量账本只算这个 bot 自己起的会话（启动时登记在 `.bot/sessions.tsv`），不会把你在那个目录里自己开的会话算进去。
+- 夜里整理记忆仍在家目录里跑。目录不存在时 `bot doctor` 会报。
 
 ## bot 之间发消息
 

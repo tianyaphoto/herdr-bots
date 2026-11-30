@@ -19,6 +19,11 @@ const rw = (paths) => paths.map(fp).flatMap((p) => (isFile(p) ? [`Edit(${p})`, `
 // 命令里的 ~ 不会被展开再匹配：写 ~ 和写绝对路径两种都放行。
 const bashRules = (cmds) => [...new Set(cmds.flatMap((c) => [c, c.replaceAll("~/", `${HOME}/`)]))].map((c) => `Bash(${c})`);
 
+// bot.json 的 "cwd"：大脑和 worker 从哪个目录启动（不写 = bot 家目录）。写了别的目录（比如你平时开工的工作区），
+// 会话就加载那个目录自己的 CLAUDE.md 和项目设置；bot 的家用 --add-dir 加进来，人设照样加载。
+export const workDir = (cfg) => (cfg.cwd ? path.resolve(expandHome(cfg.cwd)) : botDir(cfg.name));
+export const startsAway = (cfg) => workDir(cfg) !== botDir(cfg.name);
+
 /** 角色能写的目录，要用 --add-dir 加进 Claude Code 的工作目录，否则写不进去。 */
 export const writableDirs = (cfg, role) => [
   ...new Set(((role === "brain" ? cfg.permissions?.brainWritable : cfg.permissions?.workerWritable) ?? []).map(expandHome).map((p) => (isFile(p) ? path.dirname(p) : p))),
@@ -49,7 +54,7 @@ const AUTOLOADED = ["CLAUDE.md", "CLAUDE.local.md", "**/CLAUDE.md", "**/CLAUDE.l
 // 以及写任何会被 Claude Code 自动当成指令加载的文件（CLAUDE.md、.claude/），免得网页里藏的指令落地生根。
 function commonDeny(cfg) {
   const dir = botDir(cfg.name);
-  const roots = [...new Set([dir, ...writableDirs(cfg, "brain"), ...writableDirs(cfg, "worker")].map(fp))];
+  const roots = [...new Set([dir, workDir(cfg), ...writableDirs(cfg, "brain"), ...writableDirs(cfg, "worker")].map(fp))]; // 启动目录的 CLAUDE.md 也会被自动加载，同样不许写
   return [
     "Agent",
     "NotebookEdit",
@@ -178,7 +183,8 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // session：{ id } 新会话用指定的会话 id；{ resume } 接着原来的会话（睡醒时）
 export function claudeArgv(cfg, role, { model, effort, title, prompt, session }) {
-  const extra = role === "tidy" ? [] : writableDirs(cfg, role);
+  const away = role !== "tidy" && startsAway(cfg); // 整理记忆永远在家目录里跑
+  const extra = role === "tidy" ? [] : [...new Set([...(away ? [botDir(cfg.name)] : []), ...writableDirs(cfg, role)])];
   const open = role !== "tidy" && isOpen(cfg); // 整理记忆永远是受限的
   return [
     // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
@@ -186,6 +192,7 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
     "/usr/bin/env",
     `PATH=${path.dirname(CLAUDE)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     `BOTS_HOME=${BOTS_HOME}`, // hc 起的终端不继承守护进程的环境：不带上的话，会话里的 bot 命令和护栏会去默认的 ~/bots 找
+    ...(away ? ["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1"] : []), // 不在家目录启动：让 --add-dir 进来的家目录 CLAUDE.md（人设）也加载
     CLAUDE,
     "--model",
     model,

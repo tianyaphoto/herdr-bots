@@ -1,5 +1,6 @@
 // 用量账本：从 Claude Code 的会话记录（~/.claude/projects/<目录>/<会话>.jsonl）里数每个 bot 用了多少 token。
 // 一个 bot 的会话 = 工作目录在 bot 家目录（含子目录）里的会话：大脑、worker、夜间整理都算。
+// 从别的目录启动的 bot（bot.json 的 cwd）：那个目录里还有用户自己的会话，只算启动时登记过会话 id 的（noteSession）。
 // 增量读：每个文件记下读到哪个字节，下次从那里接着读，所以每轮对账都跑也不费事。
 import fs from "node:fs";
 import path from "node:path";
@@ -34,6 +35,38 @@ export function projectDirs(name, root = PROJECTS) {
       .readdirSync(root)
       .filter((d) => d === base || d.startsWith(`${base}-`))
       .map((d) => path.join(root, d));
+  } catch {
+    return [];
+  }
+}
+
+const sessionsFile = (name) => internal(name, "sessions.tsv");
+
+/** 登记一个不在家目录启动的会话（一行：会话 id、制表符、启动目录），记账时靠它从别人的会话里认出自己的。 */
+export function noteSession(name, id, cwd) {
+  if (cwd === botDir(name)) return; // 家目录里的会话按目录就认得出，不用登记
+  fs.mkdirSync(path.dirname(sessionsFile(name)), { recursive: true });
+  fs.appendFileSync(sessionsFile(name), `${id}\t${cwd}\n`);
+}
+
+/** 登记过的会话：[{ dir: 记录目录, id: 会话 id }]。 */
+export function notedSessions(name, root = PROJECTS) {
+  let text = "";
+  try {
+    text = fs.readFileSync(sessionsFile(name), "utf8");
+  } catch {}
+  return text
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter(([id, cwd]) => id && cwd)
+    .map(([id, cwd]) => ({ dir: path.join(root, encodeDir(cwd)), id }));
+}
+
+// 子代理的记录在 <会话目录>/subagents/*.jsonl
+function subagentFiles(sessionDir) {
+  const sub = path.join(sessionDir, "subagents");
+  try {
+    return fs.readdirSync(sub).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(sub, f));
   } catch {
     return [];
   }
@@ -125,42 +158,39 @@ export function scan(name, { root = PROJECTS, now = Date.now() } = {}) {
   const ledger = readJson(file, null) ?? { files: {}, days: {} };
   ledger.files ??= {};
   let changed = false;
+  // 家目录的记录目录全算：会话记录在目录顶层，子代理的在 <会话id>/subagents/ 下
+  const entries = [];
   for (const dir of projectDirs(name, root)) {
-    // 会话记录在目录顶层；子代理的记录在 <会话id>/subagents/*.jsonl，也要算
-    const entries = [];
     try {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         if (e.isFile() && e.name.endsWith(".jsonl")) entries.push(path.join(dir, e.name));
-        else if (e.isDirectory()) {
-          const sub = path.join(dir, e.name, "subagents");
-          try {
-            for (const f of fs.readdirSync(sub)) if (f.endsWith(".jsonl")) entries.push(path.join(sub, f));
-          } catch {}
-        }
+        else if (e.isDirectory()) entries.push(...subagentFiles(path.join(dir, e.name)));
       }
     } catch {}
-    for (const full of entries) {
-      let size;
-      try {
-        size = fs.statSync(full).size;
-      } catch {
-        continue;
-      }
-      const st = (ledger.files[full] ??= { offset: 0, lastId: null });
-      if (size < st.offset) Object.assign(st, { offset: 0, lastId: null }); // 文件被重写过
-      if (size === st.offset) continue;
-      const fd = fs.openSync(full, "r");
-      try {
-        const buf = Buffer.alloc(size - st.offset);
-        fs.readSync(fd, buf, 0, buf.length, st.offset);
-        const end = buf.lastIndexOf(0x0a); // 只读到最后一个完整行，半行留到下次
-        if (end < 0) continue;
-        st.lastId = addLines(ledger, buf.subarray(0, end + 1).toString("utf8"), st.lastId);
-        st.offset += end + 1;
-        changed = true;
-      } finally {
-        fs.closeSync(fd);
-      }
+  }
+  // 别的启动目录只算登记过的会话，按 id 直接找，不去列那个目录（里面可能有用户自己的几百个会话）
+  for (const { dir, id } of notedSessions(name, root)) entries.push(path.join(dir, `${id}.jsonl`), ...subagentFiles(path.join(dir, id)));
+  for (const full of entries) {
+    let size;
+    try {
+      size = fs.statSync(full).size;
+    } catch {
+      continue;
+    }
+    const st = (ledger.files[full] ??= { offset: 0, lastId: null });
+    if (size < st.offset) Object.assign(st, { offset: 0, lastId: null }); // 文件被重写过
+    if (size === st.offset) continue;
+    const fd = fs.openSync(full, "r");
+    try {
+      const buf = Buffer.alloc(size - st.offset);
+      fs.readSync(fd, buf, 0, buf.length, st.offset);
+      const end = buf.lastIndexOf(0x0a); // 只读到最后一个完整行，半行留到下次
+      if (end < 0) continue;
+      st.lastId = addLines(ledger, buf.subarray(0, end + 1).toString("utf8"), st.lastId);
+      st.offset += end + 1;
+      changed = true;
+    } finally {
+      fs.closeSync(fd);
     }
   }
   // 只留最近 KEEP_DAYS 天；记录文件没了的条目也删掉

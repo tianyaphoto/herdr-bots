@@ -25,6 +25,7 @@ The `bot` CLI is `bin/bot` in this repo. If `bot` isn't on PATH, call it by abso
 - **Plugins that compete for messages**: if the user has chat plugins enabled that poll for incoming messages (for example the Telegram plugin), turn them off for the bot in `settings.enabledPlugins`. Otherwise every bot session competes with the user for those messages. Check `~/.claude/settings.json` → `enabledPlugins`.
 - **Remote Control**: set `brain.remote: true` if the user wants to watch or talk to the bot from their phone.
 - **Cost**: a bot that mostly dispatches routine work (daily fetch-and-summarize) can run its brain on `sonnet`; keep `opus` for bots whose brain must judge quality. Non-remote bots sleep after 30 idle minutes by default (`brain.sleepMinutes`); remote bots stay awake unless you set it. Ask whether the user wants quiet hours (`brain.quietHours`, e.g. `"23:00-07:00"`) or a daily cap (`budget.dailyUSD`); leave them out if not.
+- **Start folder**: if the bot must follow the rules of an existing workspace (its `CLAUDE.md`, project settings, hooks), set `"cwd": "<that folder>"`. The brain and workers then start there, and the bot's home is added with `--add-dir` so the persona still loads. In the persona, write home paths in full (`{{BOT_DIR}}/…`); the protocol gets a note saying the same.
 - **Language**: set `"lang": "en"` if the user writes to you in English (the bot then gets the English protocol, notices and starter files), or `"lang": "zh"` for Chinese. Write the persona in the same language.
 
 ## 3. Write the template

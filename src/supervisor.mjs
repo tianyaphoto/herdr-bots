@@ -8,7 +8,7 @@ import * as hc from "./hc.mjs";
 import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
-import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, isOpen, workDir, startsAway } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
@@ -287,15 +287,17 @@ function ensureSkills(cfg) {
 }
 
 // PROTOCOL.md 归框架管：每次写设置（大脑启动）时从 templates/common 刷新，框架改了协议，已有的 bot 也跟着更新。
-export function renderProtocol(name, lang) {
+// away：这个 bot 不在家目录启动时的启动目录。协议里的相对路径都是相对家目录写的，开头加一段说明。
+export function renderProtocol(name, lang, away = null) {
   const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME };
   let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
+  if (away) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
   return text;
 }
 
 export function writeSettings(cfg) {
-  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang));
+  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang, startsAway(cfg) ? workDir(cfg) : null));
   store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
   store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
   ensureSkills(cfg);
@@ -341,10 +343,11 @@ function startBrain(cfg, rt, reason, { resume = null, files = [] } = {}) {
   if (!resume) {
     rt.sessionId = sid;
     rt.sessionStartedMs = Date.now();
+    usage.noteSession(cfg.name, sid, workDir(cfg));
   }
   const r = hc.run(argv, {
     name,
-    cwd: botDir(cfg.name),
+    cwd: workDir(cfg),
     parent: false,
     labels: { "bot.name": cfg.name, "bot.role": "brain", "herdr.space": rt.spaceId || randomId("sp"), "herdr.tab": rt.tabId || randomId("tb") },
   });
@@ -543,7 +546,7 @@ export function tickBot(name, terminals, now = Date.now()) {
     stateMtime = fs.statSync(path.join(botDir(name), "STATE.md")).mtimeMs;
   } catch {}
   const activityMtime = lastActivity(name);
-  const ctx = prev.sessionId ? usage.contextTokens(usage.transcriptOf(prev.sessionId, usage.PROJECTS, usage.projectDirs(name))) : 0;
+  const ctx = prev.sessionId ? usage.contextTokens(usage.transcriptOf(prev.sessionId, usage.PROJECTS, [...usage.projectDirs(name), ...new Set(usage.notedSessions(name).map((s) => s.dir))])) : 0;
   let spend = null;
   try {
     const ledger = usage.scan(name, { now });

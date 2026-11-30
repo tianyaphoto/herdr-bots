@@ -383,3 +383,35 @@ test("lang: en 的 bot：启动原因、叫醒通知、协议都是英文；默�
   assert.ok(p.includes("You do three things: decompose, orchestrate, verify") && !p.includes("{{"));
   assert.ok(renderProtocol("yt").includes("你只做三件事"));
 });
+
+test("cwd：从别的目录启动时，家目录用 --add-dir 加进来并让它的 CLAUDE.md 加载；不写 cwd 一切照旧；整理记忆不受影响", async () => {
+  const { workDir, startsAway } = await import("../src/settings.mjs");
+  const { botDir } = await import("../src/paths.mjs");
+  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const os = await import("node:os");
+  const c = { ...cfg, cwd: "~/workspace", permissions: { mode: "open" } };
+  assert.equal(workDir(c), path.join(os.homedir(), "workspace"));
+  assert.equal(workDir(cfg), botDir(cfg.name));
+  assert.ok(startsAway(c) && !startsAway(cfg) && !startsAway({ ...cfg, cwd: botDir(cfg.name) }));
+  const ENV = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1";
+  for (const role of ["brain", "worker"]) {
+    const a = claudeArgv(c, role, { model: "opus", title: "t", prompt: "p", session: { id: "sid" } });
+    assert.ok(a.indexOf(ENV) > 0 && a.indexOf(ENV) < a.indexOf("--model"), "环境变量放在 claude 前面");
+    assert.equal(a[a.indexOf("--add-dir") + 1], botDir(c.name));
+    assert.equal(a[a.indexOf("--session-id") + 1], "sid");
+    assert.deepEqual(a.slice(-3), ["-n", "t", "p"]);
+  }
+  const plain = claudeArgv({ ...cfg, permissions: { mode: "open" } }, "brain", { model: "opus", title: "t", prompt: "p" });
+  assert.ok(!plain.includes(ENV) && !plain.includes("--add-dir"));
+  const tidy = claudeArgv(c, "tidy", { model: "sonnet", title: "t", prompt: "p" });
+  assert.ok(!tidy.includes(ENV) && !tidy.includes("--add-dir"));
+  const p = renderProtocol("yt", "zh", "/w/space");
+  assert.ok(p.includes("从 `/w/space` 启动") && p.includes(`${botDir("yt")}/NOW.md`) && !p.includes("{{"));
+  assert.ok(p.indexOf("/w/space") < p.indexOf("你只做三件事"), "说明在开头");
+  assert.ok(renderProtocol("yt", "en", "/w/space").includes("starts in `/w/space`"));
+  assert.ok(!renderProtocol("yt").includes("/w/space"));
+  const { botChecks } = await import("../src/doctor.mjs");
+  const cwdCheck = (dir) => botChecks({ name: "yt", cfg: { ...cfg, cwd: dir } }).find((x) => x["key"] === "yt:cwd");
+  assert.equal(cwdCheck("/no/such/dir-xyz")?.level, "fail");
+  assert.equal(cwdCheck(os.tmpdir()), undefined);
+});

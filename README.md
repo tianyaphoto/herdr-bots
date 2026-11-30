@@ -112,6 +112,7 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
 {
   "title": "Daily digest", "avatar": "📰", "enabled": true,
   "lang": "en",                     // "en" | "zh" (default): language of the protocol, notices and starter files the bot gets
+  "cwd": "~/workspace",             // optional: start the brain and workers in this folder (default: the bot's home). See "Starting in another folder" below
   "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
                "sleepMinutes": 30, "remote": false },
   // model: opus / sonnet / haiku or a full model id; effort: low / medium / high / xhigh / max (omit for Claude Code's default)
@@ -159,6 +160,15 @@ The brain can't edit its own `bot.json`, `CLAUDE.md` or `PROTOCOL.md` (permissio
 ### Watch a bot from your phone (Remote Control)
 
 Set `"brain": { "remote": true }` in `bot.json` and the brain starts with Claude Code's `--remote-control`. The session then shows up in claude.ai/code and the Claude mobile app as "avatar title · bot". From your phone you can see what it's doing and talk to it, just like typing into its terminal. Only the brain gets this, not workers. Run `bot restart` to apply; each new brain session appears as a new session on your phone.
+
+### Starting in another folder (`cwd`)
+
+By default the brain and workers start in the bot's home. To make a bot work by the rules of an existing workspace (its `CLAUDE.md`, project settings, hooks), set `"cwd": "~/workspace"` in `bot.json`:
+
+- The brain and workers start in that folder, so Claude Code loads its `CLAUDE.md` as usual; the bot's home is added with `--add-dir`, so the persona (the home's `CLAUDE.md`) still loads.
+- The protocol gets a note at the top: home is still `~/bots/<name>/`, and `NOW.md`, `inbox/` and the rest must be written by full path. Write full paths in the persona too.
+- The usage ledger counts only the sessions this bot started (recorded in `.bot/sessions.tsv`), not your own sessions in that folder.
+- Nightly memory cleanup still runs in the bot's home. `bot doctor` reports a start folder that doesn't exist.
 
 ## Messages between bots
 

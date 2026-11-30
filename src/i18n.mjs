@@ -1,6 +1,7 @@
 // 框架自己生成、bot 和 worker 会看到的话：按 bot.json 的 "lang"（"zh" 默认 | "en"）选语言。
 // 命令行输出给人看的部分按 BOT_LANG 环境变量，没有就跟着相关 bot 的 lang。
 const zh = {
+  awayNote: (cwd) => `> **你的会话是从 \`${cwd}\` 启动的，不在家目录里。** 你的家仍然是 \`{{BOT_DIR}}\`：本文件里的相对路径（\`NOW.md\`、\`HANDOVER.md\`、\`STATE.md\`、\`memory/\`、\`inbox/\`、\`outbox/\`、\`approvals/\`、\`runs/…\`）都以家目录为根，读写时一律写完整路径（\`{{BOT_DIR}}/NOW.md\`），别写到当前目录里。当前目录自己的 CLAUDE.md 和规矩同样对你生效。`,
   reasonFirst: "首次启动",
   reasonExited: "上一个会话退出了",
   reasonRotate: "定期换新会话",
@@ -47,6 +48,7 @@ const zh = {
 };
 
 const en = {
+  awayNote: (cwd) => `> **Your session starts in \`${cwd}\`, not in your home folder.** Your home is still \`{{BOT_DIR}}\`: every relative path in this file (\`NOW.md\`, \`HANDOVER.md\`, \`STATE.md\`, \`memory/\`, \`inbox/\`, \`outbox/\`, \`approvals/\`, \`runs/…\`) is relative to your home, so always read and write them by full path (\`{{BOT_DIR}}/NOW.md\`) and never create them in the current folder. The current folder's own CLAUDE.md and rules apply to you as well.`,
   reasonFirst: "first start",
   reasonExited: "the previous session exited",
   reasonRotate: "routine session refresh",
