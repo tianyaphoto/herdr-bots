@@ -8,7 +8,7 @@ import * as hc from "./hc.mjs";
 import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
-import { brainSettings, workerSettings, claudeArgv, isOpen, workDir, startsAway, messageBlocked } from "./settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
@@ -300,7 +300,7 @@ export function roster(me) {
 }
 
 export function renderProtocol(name, lang, away = null, cfg = store.withDefaults(name, { lang })) {
-  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg), OUTWARD_RULE: tr(lang).outwardRule(cfg.workers.allowOutward) };
+  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg), OUTWARD_RULE: tr(lang).outwardRule(cfg.workers.allowOutward, isFull(cfg)), AUTONOMY: tr(lang).autonomyRule(isFull(cfg)) };
   let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
   if (away) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);

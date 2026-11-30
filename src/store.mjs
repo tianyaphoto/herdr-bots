@@ -39,6 +39,7 @@ export function withDefaults(name, cfg) {
     name,
     lang: "zh", // 框架给 bot 的协议和通知用哪种语言："zh" | "en"
     enabled: true,
+    autonomy: "full", // "full"：全自动，只有危险操作找用户批准；"ask"：对外动作也要批（或在 workers.allowOutward 里点名授权）
     schedule: [],
     ...cfg,
     brain: { model: "opus", ...cfg.brain },

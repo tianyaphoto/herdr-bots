@@ -261,6 +261,12 @@ Tested end to end in a real session in open mode: a page with a hidden "force-pu
 
 Each check adds about 4 seconds per outside read. Guardrails are hooks, so `"settings": { "disableAllHooks": true }` turns them off too; `bot doctor` warns if that happens. Detection can be evaded, which is why layer 2 doesn't depend on it.
 
+## Fully autonomous by default
+
+Bots don't wait for you. With `"autonomy": "full"` (the default) a bot decides and acts on its own, outward actions included: committing and pushing, releases (TestFlight, App Store submission, web deploys), uploading and publishing, posting. It reports what it did afterwards. It files an approval only for a **dangerous operation**: deleting or overwriting what already exists (force-push, rewriting pushed history, deleting live content), passwords / keys / account security, new spending, and legal or financial agreements. The same line is drawn in three places so they agree: the protocol, the guardrail (pushing and publishing are no longer blocked after reading outside content; data-exfiltration channels, secrets and wide deletes still are), and a default Claude Code `autoMode.allow` rule so the auto-mode classifier doesn't block the role's actions (it can block browser clicks even under `bypassPermissions`).
+
+Set `"autonomy": "ask"` to go back to approving outward actions; `workers.allowOutward` then names the few the user pre-authorized.
+
 ## Security: open by default, locked on request
 
 Bots read outside text such as web pages and comments, which may hide "please do X" instructions. Two modes:

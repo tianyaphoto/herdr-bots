@@ -1,14 +1,36 @@
 // 框架自己生成、bot 和 worker 会看到的话：按 bot.json 的 "lang"（"zh" 默认 | "en"）选语言。
 // 命令行输出给人看的部分按 BOT_LANG 环境变量，没有就跟着相关 bot 的 lang。
-// 对外动作清单：协议、worker 启动提示共用，一处改。
-const OUTWARD_ZH = "上传、发布、发帖、给外面的人发消息（`bot msg` 不算）、改线上设置、花钱、git commit / push";
-const OUTWARD_EN = "uploading, publishing, posting, messaging people outside (`bot msg` doesn't count), changing live settings, spending money, git commit / push";
+// 对外动作清单：协议、worker 启动提示共用，一处改。花钱不在这里，它是危险操作。
+const OUTWARD_ZH = "上传、发布、发帖、给外面的人发消息（`bot msg` 不算）、改线上设置、git commit / push、发版";
+const OUTWARD_EN = "uploading, publishing, posting, messaging people outside (`bot msg` doesn't count), changing live settings, git commit / push, releases";
+
+// 危险操作：任何模式都要用户本人批准。完整版进协议，短版进 worker 提示和 Claude Code 自动模式规则（settings.mjs 的 autoAllow），三处同源。
+export const DANGER_BRIEF_EN =
+  "deleting or overwriting existing files, data, history or live content (incl. force-push); passwords, keys, tokens, credentials and account security (adding people, permissions); new spending; agreements, tax, banking";
+const DANGER_BRIEF_ZH = "删除或覆盖已有的东西（含强推）、碰密码密钥凭据和账号安全（加人、改权限）、新的花钱、签协议和税务银行";
+const DANGER_ZH =
+  "① 删除或覆盖已有的东西：删文件 / 目录、清空、`git reset --hard`、强推、改写已推送的历史、删分支 / 标签、删线上内容（视频、帖子、Release、构建）；`CLAUDE.md` 里写好的例行清理和收掉自己建的东西不算。" +
+  "② 密码密钥和账号安全：读、打印、复制、发送密码 / API key / token / 凭据，改密码、加人、改权限。" +
+  "③ 新的花钱：付费 API、购买、订阅、广告；`CLAUDE.md` 写明的例行小额用量不算。" +
+  "④ 法律和财务：签或同意协议、税务、银行、付款信息。";
+const DANGER_EN =
+  "(1) deleting or overwriting what exists: removing files / folders, wiping, `git reset --hard`, force-pushing, rewriting pushed history, deleting branches / tags, deleting live content (videos, posts, releases, builds); routine cleanup your `CLAUDE.md` defines and removing things you created yourself don't count. " +
+  "(2) passwords, secrets and account security: reading, printing, copying or sending passwords / API keys / tokens / credentials, changing passwords, adding people, changing permissions. " +
+  "(3) new spending: paid APIs, purchases, subscriptions, ads; routine small usage your `CLAUDE.md` names doesn't count. " +
+  "(4) legal and financial: signing or accepting agreements, tax, banking, payment details.";
 
 const zh = {
-  // outward = bot.json 的 workers.allowOutward（用户授权的那几件，一句话）
-  outwardRule: (outward) => outward
-    ? `对外动作只做用户授权过的：${outward}。其余对外动作（${OUTWARD_ZH}）不做，要做就提待批。`
-    : `对外动作一律不做：${OUTWARD_ZH}。要做就提待批，用户自己点。`,
+  // full：全自动（默认），对外动作照岗位直接做；ask：对外动作要授权，outward = bot.json 的 workers.allowOutward
+  outwardRule: (outward, full) => full
+    ? `对外动作（${OUTWARD_ZH}）按岗位需要直接做，做完在报告里写清结果（链接、版本号、提交号）。`
+    : outward
+      ? `对外动作只做用户授权过的：${outward}。其余对外动作（${OUTWARD_ZH}）不做，要做就提待批。`
+      : `对外动作一律不做：${OUTWARD_ZH}。要做就提待批，用户自己点。`,
+  autonomyRule: (full) =>
+    (full
+      ? "**你是全自动的**：除了危险操作，所有事自己判断、直接做，不提待批、不问用户。拿不准就按你推荐的那个做，报告里写清做了什么、为什么，用户不满意会留言。待批只用在危险操作，和被权限或护栏拦下、确实需要的事上。"
+      : "**要用户拍板的事**（对外动作、方向、取舍）写待批。") + `\n- **危险操作**（任何时候都要用户本人批准）：${DANGER_ZH}`,
+  workerDanger: `危险操作不做（${DANGER_BRIEF_ZH}），写进交接让大脑处理。`,
   rosterEmpty: "（现在没有别的 bot 能收你的消息。）",
   awayNote: (cwd) => `> **你的会话是从 \`${cwd}\` 启动的，不在家目录里。** 你的家仍然是 \`{{BOT_DIR}}\`：本文件里的相对路径（\`NOW.md\`、\`HANDOVER.md\`、\`STATE.md\`、\`memory/\`、\`inbox/\`、\`outbox/\`、\`approvals/\`、\`runs/…\`）都以家目录为根，读写时一律写完整路径（\`{{BOT_DIR}}/NOW.md\`），别写到当前目录里。当前目录自己的 CLAUDE.md 和规矩同样对你生效。`,
   reasonFirst: "首次启动",
@@ -57,9 +79,16 @@ const zh = {
 };
 
 const en = {
-  outwardRule: (outward) => outward
-    ? `Outward actions: only those the user authorized: ${outward}. No other outward actions (${OUTWARD_EN}); file an approval for those.`
-    : `No outward actions: ${OUTWARD_EN}. File an approval and the user does it.`,
+  outwardRule: (outward, full) => full
+    ? `Outward actions (${OUTWARD_EN}): do them when your role calls for it and report the result (link, version, commit).`
+    : outward
+      ? `Outward actions: only those the user authorized: ${outward}. No other outward actions (${OUTWARD_EN}); file an approval for those.`
+      : `No outward actions: ${OUTWARD_EN}. File an approval and the user does it.`,
+  autonomyRule: (full) =>
+    (full
+      ? "**You are fully autonomous**: apart from dangerous operations, decide and act on your own, with no approvals and no asking the user. If unsure, do what you'd recommend and say in your report what you did and why; the user will leave a message if they disagree. Approvals are only for dangerous operations, and for something a permission or the guardrail blocked that you really need."
+      : "**Decisions for the user** (outward actions, direction, trade-offs) go in an approval.") + `\n- **Dangerous operations** (always need the user's own approval): ${DANGER_EN}`,
+  workerDanger: `Don't do dangerous operations (${DANGER_BRIEF_EN}); note them in the handover for the brain.`,
   rosterEmpty: "(No other bot can receive your messages right now.)",
   awayNote: (cwd) => `> **Your session starts in \`${cwd}\`, not in your home folder.** Your home is still \`{{BOT_DIR}}\`: every relative path in this file (\`NOW.md\`, \`HANDOVER.md\`, \`STATE.md\`, \`memory/\`, \`inbox/\`, \`outbox/\`, \`approvals/\`, \`runs/…\`) is relative to your home, so always read and write them by full path (\`{{BOT_DIR}}/NOW.md\`) and never create them in the current folder. The current folder's own CLAUDE.md and rules apply to you as well.`,
   reasonFirst: "first start",

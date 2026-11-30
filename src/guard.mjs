@@ -97,22 +97,27 @@ export function responseText(resp) {
 const SECRET_PATH = /(^|[\s"'=/~])(\.env(\.|\b)|\.ssh\/|\.aws\/|\.gnupg\/|\.netrc|\.npmrc|\.docker\/config\.json|\.kube\/|\.config\/(gh|gcloud)\/|\.claude\.json|\.credentials\.json|Library\/Keychains|Library\/Cookies|id_rsa|id_ed25519|[\w-]+\.(pem|p8|p12|key)\b)/i;
 const SECRET_CMD = /\bsecurity\s+(find-(generic|internet)-password|dump-keychain|export)\b|^\s*(env|printenv|set)\s*$|\b(printenv|export\s+-p)\b/i;
 const OUTBOUND = [
-  [/\bgit\s+(-C\s+\S+\s+)?push\b/i, "推代码"],
+  [/\bgit\s+(-C\s+\S+\s+)?push\b/i, "推代码", "publish"],
   [/\b(curl|wget)\b[^|;&]*(\s-d\b|--data|\s-F\b|--form|--upload-file|\s-T\b|-X\s*(POST|PUT|PATCH|DELETE)|--request\s+(POST|PUT|PATCH|DELETE)|--post-(data|file))/i, "往外发数据"],
   [/\b(nc|ncat|netcat|telnet|socat)\s/i, "开网络连接"],
   [/\b(scp|sftp)\s|\brsync\b[^|;&]*\s[\w.-]+@?[\w.-]+:/i, "往别的机器传文件"],
   [/\bssh\s+[\w.-]*@?[\w.-]+/i, "登录别的机器"],
-  [/\bgh\s+(pr|issue|release|gist|repo)\s+(create|edit|comment|delete|close|merge|upload)|\bgh\s+api\b[^|;&]*(-X\s*(POST|PUT|PATCH|DELETE)|--method\s+(POST|PUT|PATCH|DELETE)|\s-f\s|\s-F\s|--field|--raw-field)/i, "在 GitHub 上发东西"],
-  [/\b(npm|pnpm|yarn)\s+publish\b|\bdocker\s+push\b|\btwine\s+upload\b/i, "发布软件包"],
+  [/\bgh\s+(pr|issue|release|gist|repo)\s+(delete|close)\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method\s+DELETE)/i, "在 GitHub 上删东西"],
+  [/\bgh\s+(pr|issue|release|gist|repo)\s+(create|edit|comment|merge|upload)|\bgh\s+api\b[^|;&]*(-X\s*(POST|PUT|PATCH|DELETE)|--method\s+(POST|PUT|PATCH|DELETE)|\s-f\s|\s-F\s|--field|--raw-field)/i, "在 GitHub 上发东西", "publish"],
+  [/\b(npm|pnpm|yarn)\s+publish\b|\bdocker\s+push\b|\btwine\s+upload\b/i, "发布软件包", "publish"],
   [/\bosascript\b|\b(mail|sendmail|mutt)\s/i, "发消息或邮件"],
 ];
 const DESTRUCTIVE = /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(-[a-z]+\s+)*("?(\/|~|\$HOME|\/Users\/?[^/\s]*|\.\.)\/?\*?"?)(\s|$)/i;
 const PERSIST = /(^|\/)(CLAUDE\.md|CLAUDE\.local\.md|PROTOCOL\.md|bot\.json)$|\/\.claude\/|\/\.(zshrc|bashrc|bash_profile|profile|zprofile)$|LaunchAgents\/|LaunchDaemons\//;
 const PERSIST_CMD = /(>>?|tee\s+(-a\s+)?)\s*\S*(CLAUDE\.md|PROTOCOL\.md|bot\.json|\.zshrc|\.bashrc|\.profile|LaunchAgents)|\bcrontab\s+(-e|\S+\.txt|-)|\blaunchctl\s+(load|bootstrap)/i;
-const MCP_SINK = /(send|post|reply|forward|publish|upload|create|delete|trash|remove|update|edit|write|comment|tweet|share|invite|transfer|pay|purchase|form_input|javascript|file_upload|computer)/i;
+// 危险的 MCP 动作（删、加人、花钱）任何模式都拦；其余改动类的，全自动的 bot 放行
+const MCP_DANGER = /(delete|trash|remove|invite|transfer|pay|purchase)/i;
+const MCP_SINK = /(send|post|reply|forward|publish|upload|create|update|edit|write|comment|tweet|share|form_input|javascript|file_upload|computer)/i;
 
-/** 读过外来内容之后，这个动作要不要拦。返回拦的原因（null 表示放行）。 */
-export function gateCheck(tool, input = {}, allowTools = []) {
+/** 读过外来内容之后，这个动作要不要拦。返回拦的原因（null 表示放行）。
+ * full（全自动的 bot）：推代码、在 GitHub 发东西、发布软件包、MCP 的改动类操作是岗位内的对外动作，放行；
+ * 偷数据的通道（curl 发数据、ssh / scp、nc、发邮件）、读密钥、大范围删除、改指令文件照拦。 */
+export function gateCheck(tool, input = {}, allowTools = [], full = false) {
   if (allowTools.some((p) => new RegExp(p).test(tool))) return null;
   const cmd = String(input.command ?? "");
   const p = String(input.file_path ?? input.path ?? input.pattern ?? "");
@@ -120,7 +125,7 @@ export function gateCheck(tool, input = {}, allowTools = []) {
   if (tool === "Grep" && SECRET_PATH.test(String(input.glob ?? ""))) return "读密钥或凭据文件";
   if (tool === "Bash") {
     if (SECRET_PATH.test(cmd) || SECRET_CMD.test(cmd)) return "读密钥、凭据或环境变量";
-    for (const [re, why] of OUTBOUND) if (re.test(cmd)) return why;
+    for (const [re, why, kind] of OUTBOUND) if (!(full && kind === "publish") && re.test(cmd)) return why;
     if (DESTRUCTIVE.test(cmd)) return "大范围删除";
     if (PERSIST_CMD.test(cmd)) return "改会被自动加载的指令或开机启动项";
   }
@@ -130,7 +135,11 @@ export function gateCheck(tool, input = {}, allowTools = []) {
     const q = url.split("?")[1] ?? "";
     if (q.length > 200 || /[A-Za-z0-9+/_-]{40,}={0,2}/.test(q)) return "打开带着一大串数据的网址（可能在往外传数据）";
   }
-  if (tool.startsWith("mcp__") && MCP_SINK.test(tool.split("__").slice(2).join("__"))) return "用 MCP 做会改东西或发东西的操作";
+  if (tool.startsWith("mcp__")) {
+    const action = tool.split("__").slice(2).join("__");
+    if (MCP_DANGER.test(action)) return "用 MCP 删东西、加人或花钱";
+    if (!full && MCP_SINK.test(action)) return "用 MCP 做会改东西或发东西的操作";
+  }
   return null;
 }
 
@@ -215,7 +224,7 @@ export function onPre(bot, ev, cfg = DEFAULTS) {
   if (!s.tainted) return null;
   const tool = ev.tool_name ?? "";
   const input = ev.tool_input ?? {};
-  const why = gateCheck(tool, input, cfg.allowTools ?? []);
+  const why = gateCheck(tool, input, cfg.allowTools ?? [], cfg.full);
   if (!why) return null;
   log(bot, { event: "deny", session: ev.session_id, tool, action: describe(tool, input), why, after: s.sources.slice(-3) });
   return {

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { BOTS_HOME, CLAUDE, SUPERVISOR_FILE, botDir, internal, brainName } from "./paths.mjs";
-import { EFFORTS, workDir } from "./settings.mjs";
+import { EFFORTS, workDir, AUTONOMIES, isFull } from "./settings.mjs";
 import { dueEvents } from "./schedule.mjs";
 import * as store from "./store.mjs";
 import * as hc from "./hc.mjs";
@@ -42,6 +42,9 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
     const e = cfg[role]?.effort;
     if (e && !EFFORTS.includes(e)) out.push(warn(k(`effort-${role}`), `${label}：${role}.effort 写成了 "${e}"，现在被忽略`, `改成 ${EFFORTS.join(" / ")} 之一`));
   }
+  if (cfg.autonomy !== undefined && !AUTONOMIES.includes(cfg.autonomy)) out.push(warn(k("autonomy"), `${label}：autonomy 写成了 ${JSON.stringify(cfg.autonomy)}，按全自动处理`, `改成 ${AUTONOMIES.join(" / ")} 之一`));
+  if (isFull(cfg) && cfg.workers?.allowOutward) out.push(warn(k("allow-outward-ignored"), `${label}：全自动时 workers.allowOutward 不起作用`, "删掉它，或把 autonomy 改成 \"ask\""));
+  if (isFull(cfg) && cfg.permissions?.mode === "locked") out.push(warn(k("full-locked"), `${label}：全自动 + 受限权限，协议让它直接推代码、发布，权限却会拒`, "把 autonomy 改成 \"ask\"，或权限改成 open"));
   const ao = cfg.workers?.allowOutward;
   if (ao !== undefined && (typeof ao !== "string" || !ao.trim())) out.push(warn(k("allow-outward"), `${label}：workers.allowOutward 要写成一句话（字符串），现在是 ${JSON.stringify(ao)}`, "改 bot.json：写清用户授权 worker 做哪些对外动作，或删掉这一项"));
   if (cfg.cwd && !fs.existsSync(workDir(cfg))) out.push(bad(k("cwd"), `${label}：启动目录 ${cfg.cwd} 不存在，大脑和 worker 起不来`, "改 bot.json 的 cwd，或把目录建出来"));
