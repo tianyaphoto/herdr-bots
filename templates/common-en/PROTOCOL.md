@@ -56,6 +56,7 @@ mkdir -p runs/<YYYYMMDD-task>
 - Task names use lowercase letters, digits and `-`, and stay short (the terminal name `{{NAME}}-<task>` is at most 32 characters).
 - Default to sonnet. Mechanical work (running scripts, tidying tables) can use haiku; work that needs judgment (analysis, review) should use opus.
 - There's a cap on workers running at once (`workers.max` in `bot.json`, 3 by default); past it the command refuses, so wait for one to finish. Independent tasks can run at the same time.
+- A worker that changes code gets `--repo <working copy>` (a repo's main checkout or a worktree's root): each working copy is locked to one worker at a time across all bots, and the command refuses while it's taken. Read-only workers (review, testing) don't need it. `workers` shows who holds which.
 - When done, a worker writes `runs/…/handover-<task>.md`, whose last line is `<TASK>-READY …`, and reports to your inbox. **READY only means it says it's done**: read the handover, spot-check the output against the brief's criteria, and only then count it.
 - After verifying, reap it: `{{CLI}} reap {{NAME}} <task>` (the supervisor also reaps idle ones).
 - To see what it's doing: `{{CLI}} peek {{NAME}} <task>`; to add something: `{{CLI}} tell {{NAME}} <task> "…"`.

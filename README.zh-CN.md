@@ -170,6 +170,10 @@ bot 的一切都在 `~/bots/<名字>/`，直接改文件，然后 `bot restart <
 - 用量账本只算这个 bot 自己起的会话（启动时登记在 `.bot/sessions.tsv`），不会把你在那个目录里自己开的会话算进去。
 - 夜里整理记忆仍在家目录里跑。目录不存在时 `bot doctor` 会报。
 
+## repo 锁
+
+要改代码的 worker 派出时加 `--repo <工作副本>`（仓库目录或 worktree，可以还没建）。一个工作副本同一时间只给一个活着的 worker，所有 bot 一起算；worker 结束锁就放开。`bot workers <bot>` 列出谁锁着什么。同一个仓库想并行，就每件事开一个 worktree。
+
 ## bot 之间发消息
 
 ```sh

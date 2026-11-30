@@ -170,6 +170,10 @@ By default the brain and workers start in the bot's home. To make a bot work by 
 - The usage ledger counts only the sessions this bot started (recorded in `.bot/sessions.tsv`), not your own sessions in that folder.
 - Nightly memory cleanup still runs in the bot's home. `bot doctor` reports a start folder that doesn't exist.
 
+## Repo lock
+
+Dispatch a worker that changes code with `--repo <working copy>` (a checkout or worktree; it may not exist yet). One live worker per working copy, across all bots; the lock is released when the worker ends. `bot workers <bot>` shows who holds what. To work on one repository in parallel, give each task its own worktree.
+
 ## Messages between bots
 
 ```sh

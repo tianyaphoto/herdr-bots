@@ -33,9 +33,9 @@ function call(args, { timeout = 30000, json = true } = {}) {
   }
 }
 
-/** 活着的终端（hc ls 的精简记录：address, name, agent, status, state, turn, cwd）。 */
-export function ls({ all = false } = {}) {
-  const d = call(all ? ["ls", "--all"] : ["ls"]);
+/** 活着的终端（hc ls 的精简记录：address, name, agent, status, state, turn, cwd）。label："K=V"，只要带这个标签的。 */
+export function ls({ all = false, label } = {}) {
+  const d = call(["ls", ...(all ? ["--all"] : []), ...(label ? ["--label", label] : [])]);
   return Array.isArray(d) ? d : d?.terminals ?? [];
 }
 
