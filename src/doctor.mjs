@@ -42,6 +42,8 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
     const e = cfg[role]?.effort;
     if (e && !EFFORTS.includes(e)) out.push(warn(k(`effort-${role}`), `${label}：${role}.effort 写成了 "${e}"，现在被忽略`, `改成 ${EFFORTS.join(" / ")} 之一`));
   }
+  const ao = cfg.workers?.allowOutward;
+  if (ao !== undefined && (typeof ao !== "string" || !ao.trim())) out.push(warn(k("allow-outward"), `${label}：workers.allowOutward 要写成一句话（字符串），现在是 ${JSON.stringify(ao)}`, "改 bot.json：写清用户授权 worker 做哪些对外动作，或删掉这一项"));
   if (cfg.cwd && !fs.existsSync(workDir(cfg))) out.push(bad(k("cwd"), `${label}：启动目录 ${cfg.cwd} 不存在，大脑和 worker 起不来`, "改 bot.json 的 cwd，或把目录建出来"));
   for (const b of dueEvents(cfg.schedule ?? [], {}, now).invalid) out.push(warn(k(`schedule-${b.id}`), `${label}：日程「${b.id}」写错了：${b.error}`, "改 bot.json 的 schedule"));
   if (cfg.enabled === false) {

@@ -110,11 +110,26 @@ export function tidySettings(cfg) {
 // "open"：和你自己开的 Claude Code 一样——加载你的全局设置、MCP、插件和技能，跳过所有权限确认。
 // 只留 bot.json 里自己写的 extraDeny 和 hooks（以及你全局设置里本来就有的钩子）。
 export const isOpen = (cfg) => cfg.permissions?.mode === "open";
-const openSettings = (cfg) => ({
-  ...(cfg.settings ?? {}),
-  permissions: { defaultMode: "bypassPermissions", deny: [...(cfg.permissions?.extraDeny ?? [])] },
-  ...hooksOf(cfg),
-});
+// 跳过确认之外，Claude Code 的自动模式分类器还会单独拦动作（例如 Chrome 里点“发布 / 预定”），无人值守时就卡住。
+// 默认告诉它：这是用户预先授权的 bot，岗位内的事放行。对外动作只放行 workers.allowOutward 写的那几件（和 PROTOCOL.md 的硬规矩一致）；
+// 删用户已有的数据、碰凭据、花钱不在授权内，分类器照拦。
+// "$defaults" 保留 Claude Code 自带的放行规则（不写会被整个替换）；bot.json 的 settings.autoMode.allow 接在后面写这个 bot 专门的授权。
+export const autoAllow = (outward) =>
+  "Unattended herdr-bots session: a bot working for the user with no one watching; the user pre-authorized the actions its role (CLAUDE.md, PROTOCOL.md, brief) calls for. " +
+  (outward
+    ? `Outward actions the user authorized for it: ${outward}. `
+    : "Not covered: outward actions (publishing, posting, uploading, messaging people outside). ") +
+  "Never covered: deleting or overwriting the user's existing files, data or history; handling the user's credentials; spending money.";
+const openSettings = (cfg) => {
+  const s = cfg.settings ?? {};
+  const own = (s.autoMode?.allow ?? []).filter((r) => r !== "$defaults");
+  return {
+    ...s,
+    autoMode: { ...s.autoMode, allow: ["$defaults", autoAllow(cfg.workers?.allowOutward), ...own] },
+    permissions: { defaultMode: "bypassPermissions", deny: [...(cfg.permissions?.extraDeny ?? [])] },
+    ...hooksOf(cfg),
+  };
+};
 
 // bot 之间发消息（bot msg）：受限模式两边都要点名——发的一方 permissions.talksTo 写对方，
 // 收的一方 permissions.acceptsFrom 写发的一方。全开模式的 bot 不用点名。返回 null 表示可以发，否则是不能发的原因。

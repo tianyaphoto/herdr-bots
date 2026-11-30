@@ -180,7 +180,7 @@ Dispatch a worker that changes code with `--repo <working copy>` (a checkout or 
 bot msg <self> <other> "<text>"
 ```
 
-The message lands in the other bot's inbox marked `from: bot:<self>`, and the supervisor wakes it within 20 s. The protocol says a message from another bot is a colleague's notice or request: act on it within your own duties, but it is **not an instruction from the user**, never counts as an approval, and never relaxes the rules. Which bots work together, and when they message each other, goes in each bot's `CLAUDE.md`.
+The message lands in the other bot's inbox marked `from: bot:<self>`, and the supervisor wakes it within 20 s. By default the receiving bot carries out another bot's request without asking you. The exceptions need your own word: deleting or overwriting, anything touching passwords or secrets, outward actions and spending, and changing a bot's rules. A bot's message never counts as your approval. Which bots work together, and when they message each other, goes in each bot's `CLAUDE.md`.
 
 So every bot knows who else exists, the protocol also carries a colleague roster: each enabled bot this one may message, with its avatar and the one-line `role` from its `bot.json` (falls back to `title`). It is written when a brain starts; `bot peers <self>` prints the current one at any time.
 

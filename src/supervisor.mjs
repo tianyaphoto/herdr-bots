@@ -300,7 +300,7 @@ export function roster(me) {
 }
 
 export function renderProtocol(name, lang, away = null, cfg = store.withDefaults(name, { lang })) {
-  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg) };
+  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg), OUTWARD_RULE: tr(lang).outwardRule(cfg.workers.allowOutward) };
   let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
   if (away) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
   for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
