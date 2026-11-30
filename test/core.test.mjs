@@ -352,6 +352,7 @@ test("doctor：登录快过期、卡在确认框、崩溃退避、事件没人�
   assert.equal(authCheck({ loggedIn: true, loginExpiresAt: "2026-12-01T20:00:00Z" }, t).level, "fail");
   const ids = (args) => botChecks({ name: "yt", cfg, now: t, ...args }).map((x) => `${x.key}:${x.level}`);
   assert.ok(ids({ brain: null }).includes("yt:brain:fail"));
+  assert.ok(ids({ brain: null, rt: { asleep: true } }).includes("yt:brain:ok"), "睡着不算挂了");
   assert.ok(ids({ brain: { status: null }, screen: "❯ No, exit\n  Yes, I trust this folder" }).includes("yt:dialog:fail"));
   assert.ok(ids({ brain: null, rt: { backoffUntil: t + 60000 } }).includes("yt:backoff:fail"));
   assert.ok(ids({ brain: { status: "idle" }, inbox: [{ f: "a.md", mtimeMs: t - 3600000 }] }).includes("yt:inbox:warn"));

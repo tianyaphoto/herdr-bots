@@ -54,6 +54,7 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
     return out;
   }
   if (rt.backoffUntil && rt.backoffUntil > now) out.push(bad(k("backoff"), `${label}：大脑反复崩溃，暂停到 ${new Date(rt.backoffUntil).toLocaleTimeString()}`, `看 ${internal(name, "supervisor.log")} 和大脑的屏幕；修好后 bot restart ${name}`));
+  else if (!brain && rt.asleep) out.push(ok(k("brain"), `${label}：大脑睡着了（有事会被叫醒）`));
   else if (!brain) out.push(bad(k("brain"), `${label}：大脑没在跑`, `守护进程会拉起它；一直不起来就看 ${internal(name, "supervisor.log")}`));
   else if (FIRST_RUN_DIALOG_TEXT.some((t) => screen.includes(t))) out.push(bad(k("dialog"), `${label}：大脑卡在 Claude Code 的确认框上`, `在 Herdr 里打开这个 bot 的空间点“是”；全开模式的 bot 守护进程会自动点`));
   else out.push(ok(k("brain"), `${label}：大脑在跑（${brain.status ?? "启动中"}）`));

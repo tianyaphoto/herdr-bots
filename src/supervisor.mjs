@@ -125,7 +125,8 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
     }
   }
   const urgent = inbox.some((f) => URGENT.test(f));
-  const held = (overBudget || inQuiet(cfg.brain?.quietHours, now)) && !urgent;
+  const quiet = inQuiet(cfg.brain?.quietHours, now);
+  const held = (overBudget || quiet) && !urgent;
 
   // ---- brain 不在：拉起来（反复崩溃就退避，并通知用户）----
   if (!brain) {
@@ -142,9 +143,12 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       actions.push({ type: "start", reason: L.reasonWake, resume, files: [...inbox] });
       return { actions, rt };
     }
+    // 安静时段：大脑不在就当它睡着了，用户的话才叫醒（上面那支处理）；超预算：有事件压着先不拉起，免得新会话按「启动时」把压着的事件处理掉
+    if (!manual && held && (quiet || inbox.length)) {
+      rt.asleep = quiet;
+      return { actions, rt };
+    }
     rt.asleep = false;
-    // 崩了 / 被关了，又正在安静时段或超预算：有事件压着就先不拉起，免得新会话按「启动时」把压着的事件处理掉
-    if (!manual && held && inbox.length) return { actions, rt };
     if (!manual) {
       if (rt.backoffUntil && now < rt.backoffUntil) return { actions, rt };
       rt.starts = rt.starts.filter((t) => now - t < CRASH_WINDOW_MS);
@@ -241,8 +245,8 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   const sMs = sleepMs(cfg);
   if (calm && !inbox.length && !busyWorkers && (sessionAge > rotateMs || tooBig)) {
     const why = tooBig ? L.killTooBig(Math.round(ctx / 1000)) : L.killRotate(Math.round(sessionAge / 3600000));
-    if (sMs > 0) {
-      // 会睡的 bot：直接睡，下次有事开新会话（不接这个太长的会话）
+    if (sMs > 0 || quiet) {
+      // 会睡的 bot（或安静时段）：直接睡，下次有事开新会话（不接这个太长的会话）
       rt.asleep = true;
       rt.sessionId = null;
       actions.push({ type: "sleep", reason: why });
@@ -250,20 +254,24 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       rt.rotating = true;
       actions.push({ type: "kill-brain", reason: why });
     }
-  } else if (sMs > 0 && calm && idleFor >= sMs && (!inbox.length || held)) {
+  } else if (calm && (!inbox.length || held) && (quiet || (sMs > 0 && idleFor >= sMs))) {
+    // 闲够了就睡；安静时段闲下来就睡，不管 sleepMinutes / remote（在跑的 worker 不受影响，回报压到时段结束）
     rt.asleep = true; // 留着 sessionId：醒来时会话还短就接着用
-    actions.push({ type: "sleep", reason: L.sleepIdle(Math.round(idleFor / MIN)) });
+    actions.push({ type: "sleep", reason: quiet ? L.sleepQuiet(cfg.brain.quietHours) : L.sleepIdle(Math.round(idleFor / MIN)) });
   }
   return { actions, rt };
 }
 
 // ---------------- 执行 ----------------
 
-export function notifyMac(title, body) {
+/** 弹系统通知。quietHours（bot 的安静时段）里不弹，返回 false。所有通知都从这里出去，规则只在这一处。 */
+export function notifyMac(title, body, quietHours) {
+  if (inQuiet(quietHours, Date.now())) return false;
   try {
     const q = (s) => JSON.stringify(String(s));
     execFileSync("/usr/bin/osascript", ["-e", `display notification ${q(body)} with title ${q(title)} sound name "Glass"`], { timeout: 5000 });
   } catch {}
+  return true;
 }
 
 function ensureSkills(cfg) {
@@ -411,11 +419,12 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
           break;
         }
-        case "notify":
-          notifyMac(a.title, a.body);
-          rt.alerts = [{ at: Date.now(), title: a.title, body: a.body }, ...(rt.alerts ?? [])].slice(0, 5);
-          store.log(name, `notify ${a.title}`);
+        case "notify": {
+          const shown = notifyMac(a.title, a.body, cfg.brain?.quietHours);
+          rt.alerts = [{ at: Date.now(), title: a.title, body: a.body }, ...(rt.alerts ?? [])].slice(0, 5); // 安静时段没弹也记着，早上 bot status 看得到
+          store.log(name, `notify ${a.title}${shown ? "" : " (quiet, not shown)"}`);
           break;
+        }
         case "tidy":
           startTidy(cfg);
           break;

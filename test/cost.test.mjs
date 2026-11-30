@@ -144,10 +144,12 @@ test("审查修正：关进程失败、大脑还在，就清掉睡眠标记；�
   assert.deepEqual(types(decide({ cfg: base, rt: r.rt, brain: null, now: now + MIN })), ["start"]);
 });
 
-test("审查修正：安静时段里崩了、有事件压着，先不拉起；没事件照常拉起", () => {
+test("安静时段里大脑不在：有事件压着、没事件都不拉起（当它睡着）；用户的话才拉起", () => {
   const cfg = { ...base, brain: { ...base.brain, quietHours: "11:00-13:00" } };
   assert.deepEqual(types(decide({ cfg, rt: awake(), brain: null, inbox: ["20261130-1150-worker-a.md"], now })), []);
-  assert.deepEqual(types(decide({ cfg, rt: awake(), brain: null, now })), ["start"]);
+  const r = decide({ cfg, rt: awake(), brain: null, now });
+  assert.deepEqual(types(r), []);
+  assert.equal(r.rt.asleep, true);
   assert.deepEqual(types(decide({ cfg, rt: awake(), brain: null, inbox: ["20261130-1150-user-message.md"], now })), ["start"]);
 });
 
@@ -247,4 +249,13 @@ test("用量账本：从别的目录启动的 bot 只算登记过的会话，那
   assert.deepEqual([L.days[day].opus.calls, L.days[day].sonnet.calls, L.days[day].haiku.calls], [1, 1, 1]);
   assert.equal(Object.keys(L.files).length, 3);
   assert.equal(usage.transcriptOf("brain1"), path.join(dir, "brain1.jsonl"), "找上下文长度用的记录也找得到");
+});
+
+test("安静时段：不休眠的 bot（sleepMinutes 0 / remote）闲下来也去睡；在干活的不打断", () => {
+  const cfg = { ...base, brain: { ...base.brain, sleepMinutes: 0, remote: true, quietHours: "11:00-13:00" } };
+  const r = decide({ cfg, rt: awake({ brainIdleSince: now - 10 * MIN }), brain: idle, now });
+  assert.deepEqual(types(r), ["sleep"]);
+  assert.equal(r.rt.asleep, true);
+  assert.deepEqual(types(decide({ cfg, rt: awake({ brainIdleSince: null }), brain: { address: "t9", status: "working" }, now })), []);
+  assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, quietHours: undefined } }, rt: awake({ brainIdleSince: now - 10 * MIN }), brain: idle, now })), [], "不在安静时段就照旧不睡");
 });

@@ -219,7 +219,7 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 
 - **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token；Claude Code 全开模式光起步就有 5–6 万），大脑闲下来 5 分钟后换新会话。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。
 - **休眠**：大脑闲了 `brain.sleepMinutes`（默认 30 分钟）就关掉进程。有新事件时再叫醒：会话还短就用 `claude --resume` 接着原来的会话（刚才聊到哪都还在），太长或跑满 `rotateHours` 就开新会话。worker 不随大脑休眠，回报照样叫醒它。手机可见（`remote: true`）的 bot 默认不睡，因为睡着时手机上找不到它；要睡就显式写 `sleepMinutes`。
-- **安静时段** `brain.quietHours`：比如 `"23:00-07:00"`，这段时间到点的日程、worker 回报都先压在收件箱，不叫醒；你的留言、反馈、批复照样叫醒。
+- **安静时段** `brain.quietHours`：比如 `"00:00-07:00"`。这段时间大脑一闲下来就去睡（`sleepMinutes: 0` 或 `remote` 的也睡），到点的日程、worker 回报都先压在收件箱，也不弹任何通知（`bot notify`、守护进程的提醒和体检都压着，报告照样写进 `outbox/`）。在跑的 worker 会把手上的活干完。你的留言、反馈、批复照样叫醒。
 - **每日上限** `budget.dailyUSD`：今天按 API 价折算的用量到了上限，弹一次通知，今天不再自动叫醒（你的话照样叫醒）。
 - **看用量**：`bot usage [bot] [--days 7]` 按 bot、按模型列今天和最近几天用了多少 token、折合多少钱；`bot status` 也显示今天的用量和当前会话的上下文长度。数据来自 Claude Code 的会话记录（`~/.claude/projects/`），大脑、worker、夜间整理都算。订阅用户不按这个价付钱，它用来比谁花得多、改完省了多少。
 

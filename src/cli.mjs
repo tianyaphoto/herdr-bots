@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
 import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf, expandHome } from "./paths.mjs";
-import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow, roster } from "./supervisor.mjs";
+import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow, roster, inQuiet } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
 import * as usage from "./usage.mjs";
@@ -319,11 +319,10 @@ function done(bot, files) {
 }
 
 function notify(bot, title, body = "") {
-  try {
-    const q = (s) => JSON.stringify(String(s));
-    execFileSync("/usr/bin/osascript", ["-e", `display notification ${q(body)} with title ${q(title)} sound name "Glass"`], { timeout: 5000 });
-  } catch {}
-  store.log(bot, `bot notify: ${title}`);
+  // 安静时段不弹，只记一笔（报告和待批照样写在 outbox / approvals 里，早上看得到）
+  const shown = notifyMac(title, body, store.loadConfig(bot).brain?.quietHours);
+  store.log(bot, `bot notify: ${title}${shown ? "" : " (quiet, not shown)"}`);
+  if (!shown) console.log("现在是安静时段，没弹通知（报告照样在 outbox 里）。");
 }
 
 // ---- 安装：launchd 每 5 分钟 + 登录时检查一次守护进程心跳，停了就在 hc 里重新拉起 ----
@@ -396,8 +395,9 @@ async function supervise(intervalSec) {
   console.log(`bots 守护进程启动，每 ${intervalSec} 秒对账一次。Ctrl+C 停。`);
   let lastDoctor = 0;
   for (;;) {
-    // 每 30 分钟体检一次，新问题弹通知（同一个问题一天只提醒一次）
-    if (Date.now() - lastDoctor > 30 * 60000) {
+    // 每 30 分钟体检一次，新问题弹通知（同一个问题一天只提醒一次）；所有启用的 bot 都在安静时段就推迟，不弹
+    const allQuiet = () => store.listBots().map(store.tryLoadConfig).filter((c) => c && c.enabled !== false).every((c) => inQuiet(c.brain?.quietHours, Date.now()));
+    if (Date.now() - lastDoctor > 30 * 60000 && !allQuiet()) {
       lastDoctor = Date.now();
       try {
         const bad = doctorAlerts(notifyMac).filter((r) => r.level !== "ok");
