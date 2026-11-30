@@ -8,6 +8,7 @@ import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_F
 import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
+import * as usage from "./usage.mjs";
 import { onPre, onPost } from "./guard.mjs";
 import { tr, uiLang } from "./i18n.mjs";
 import { spawnSync } from "node:child_process";
@@ -27,6 +28,8 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot memory-tidy <bot>            现在就整理一次记忆（平时每天夜里自动跑）
   bot msg <自己> <对方> <话…>      bot 之间发消息（进对方收件箱，标成来自 bot，不算用户的话）
   bot send <bot> <话…>             给 bot 留一条消息（进 inbox，守护进程叫醒它）
+  bot feedback <bot> <话…>         给 bot 的产出提反馈（它会记进 memory/lessons.md，以后照着改）
+  bot usage [bot] [--days 7]       用量：每个 bot 今天 / 最近几天用了多少 token，按 API 价折算多少钱
   bot approve <bot> <id> [--note 话] | reject <bot> <id> [--note 话]
   bot seen <bot> <outbox id…>      把发件箱的报告标成已读
   bot tick [bot]                   跑一轮对账（守护进程每 20 秒跑一次）
@@ -41,6 +44,7 @@ brain 专用：
   bot peek <bot> <任务名> [--lines 60]  看自己的 worker 的屏幕
   bot done <bot> <事件文件名…>     处理完的事件挪进 inbox/done/
   bot notify <bot> <标题> [正文]   给用户弹一条系统通知
+  bot usage <bot>                  看自己的用量（复盘用）
 
 worker 专用：
   bot report <bot> <任务名> <话…>  回报给大脑（进收件箱）
@@ -87,11 +91,15 @@ function status(name) {
   const sup = store.readJson(SUPERVISOR_FILE, null);
   const cfg = store.loadConfig(name);
   const m = (r) => `${r.model}${r.effort ? `/${r.effort}` : ""}${r.effort && !EFFORTS.includes(r.effort) ? `（⚠ effort 只能是 ${EFFORTS.join("/")}，现在被忽略）` : ""}`;
+  const k = (n) => usage.fmtTokens(n ?? 0);
+  const sp = s.spend;
   if (uiLang(cfg.lang) === "en") {
     const a = (ms) => ago(ms, "en");
     return [
       `${s.avatar ?? ""} ${s.title ?? name} (${name})${s.enabled === false ? " — disabled" : ""}`,
-      `  brain: ${s.brain ? `${s.brain.address} ${s.brain.status ?? "?"}, started ${a(s.brain.startedMs)}` : "not running"}`,
+      `  brain: ${s.brain ? `${s.brain.address} ${s.brain.status ?? "?"}, started ${a(s.brain.startedMs)}` : s.sleeping ? `asleep (next event ${s.resumable ? "resumes the same session" : "starts a fresh session"})` : "not running"}`,
+      ...(s.ctxTokens ? [`  context: ${k(s.ctxTokens)} / fresh session above ${k(s.rotateTokens)}`] : []),
+      ...(sp ? [`  usage (API prices): today ${usage.fmtUsd(sp.todayUsd)} (${k(sp.todayTokens)} tokens) · 7 days ${usage.fmtUsd(sp.weekUsd)}${cfg.budget?.dailyUSD ? ` · daily cap $${cfg.budget.dailyUSD}` : ""}`] : []),
       `  models: brain ${m(cfg.brain)} · workers ${m(cfg.workers)}${cfg.brain.remote ? " · on your phone" : ""}`,
       `  doing: ${s.now || "-"}`,
       `  workers: ${s.workers?.length ? s.workers.map((w) => `${w.name}(${w.status ?? "?"})`).join(" ") : "none"}`,
@@ -103,7 +111,9 @@ function status(name) {
   }
   const lines = [
     `${s.avatar ?? ""} ${s.title ?? name}（${name}）${s.enabled === false ? " — 已停用" : ""}`,
-    `  brain：${s.brain ? `${s.brain.address} ${s.brain.status ?? "?"}，启动于 ${ago(s.brain.startedMs)}` : "没在跑"}`,
+    `  brain：${s.brain ? `${s.brain.address} ${s.brain.status ?? "?"}，启动于 ${ago(s.brain.startedMs)}` : s.sleeping ? `😴 睡着了（下次有事${s.resumable ? "接着原来的会话" : "开新会话"}）` : "没在跑"}`,
+    ...(s.ctxTokens ? [`  上下文：${k(s.ctxTokens)} / 超过 ${k(s.rotateTokens)} 换新会话`] : []),
+    ...(sp ? [`  用量（按 API 价折算）：今天 ${usage.fmtUsd(sp.todayUsd)}（${k(sp.todayTokens)} token）· 7 天 ${usage.fmtUsd(sp.weekUsd)}${cfg.budget?.dailyUSD ? ` · 每日上限 $${cfg.budget.dailyUSD}` : ""}`] : []),
     `  模型：大脑 ${m(cfg.brain)} · worker ${m(cfg.workers)}${cfg.brain.remote ? " · 手机可见" : ""}`,
     `  在干嘛：${s.now || "-"}`,
     `  worker：${s.workers?.length ? s.workers.map((w) => `${w.name}(${w.status ?? "?"})`).join(" ") : "无"}`,
@@ -113,6 +123,29 @@ function status(name) {
     `  状态更新于 ${ago(s.updatedMs)}；守护进程心跳 ${sup ? ago(sup.ts) : "没有（没装或没在跑）"}`,
   ];
   return lines.join("\n");
+}
+
+// bot usage：每个 bot 今天、最近 N 天用了多少，按模型分。订阅用户不按这个付钱，但能看出谁花得多。
+function usageReport(names, days) {
+  const k = usage.fmtTokens;
+  const $ = usage.fmtUsd;
+  const rows = [];
+  let sum = 0;
+  for (const name of names) {
+    const ledger = usage.scan(name);
+    const t = usage.today(ledger);
+    const w = usage.total(ledger, usage.lastDays(days));
+    sum += w.usd;
+    const fams = Object.entries(w.byFamily)
+      .sort((a, b) => b[1].usd - a[1].usd)
+      .map(([f, v]) => `${f} ${$(v.usd)}`)
+      .join(" · ");
+    const s = store.readJson(internal(name, "state.json"), {});
+    const ctx = s.ctxTokens ? `，上下文 ${k(s.ctxTokens)}` : "";
+    rows.push(`${name}：今天 ${$(t.usd)}（${k(t.tokens)} token，${t.calls} 次调用）· ${days} 天 ${$(w.usd)}（${k(w.tokens)}）${fams ? `\n  按模型：${fams}` : ""}${s.sleeping ? "\n  😴 睡着" : ""}${ctx}`);
+  }
+  rows.push(`\n合计 ${days} 天约 ${$(sum)}。按 API 价折算（Opus $4/$20、Sonnet $2/$10、Haiku $0.1/$0.5 每百万 token，缓存读 1 折）；订阅额度不按这个扣，只用来比谁花得多。`);
+  return rows.join("\n");
 }
 
 function copyTemplate(src, dst, vars) {
@@ -441,6 +474,15 @@ export async function main(argv) {
       console.log(`留好了：${f}`);
       break;
     }
+    case "feedback": {
+      const text = need(pos.slice(1).join(" "), "反馈的话");
+      const f = store.addEvent(mustExist(pos[0]), "feedback", tr(store.loadConfig(pos[0]).lang).feedback(text), { from: "user" });
+      console.log(`记下了：${path.basename(f)}。它会写进 memory/lessons.md，以后照着改。`);
+      break;
+    }
+    case "usage":
+      console.log(usageReport(pos[0] ? [mustExist(pos[0])] : store.listBots(), Number(opt.days) || 7));
+      break;
     case "approve":
     case "reject":
       console.log(store.decide(mustExist(pos[0]), need(pos[1], "待批 id"), cmd === "approve", opt.note === true ? "" : opt.note || ""));

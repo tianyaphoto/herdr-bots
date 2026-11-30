@@ -45,6 +45,8 @@ export function withDefaults(name, cfg) {
     workers: { max: 3, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers },
     permissions: { mode: "open", ...cfg.permissions },
     memoryTidy: { enabled: true, at: "03:00", model: "sonnet", ...cfg.memoryTidy },
+    retro: { enabled: true, when: "weekly sun 20:00", ...cfg.retro }, // 每周复盘；那周没动静就跳过
+    budget: { ...cfg.budget }, // dailyUSD：按 API 价折算的每日上限，到了就不再自动叫醒（不写 = 不限）
     guardrails: { enabled: true, scan: "always", model: "haiku", gate: true, allowTools: [], ...cfg.guardrails },
   };
 }

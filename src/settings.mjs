@@ -86,7 +86,7 @@ const hooksOf = (cfg) => {
 const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "grep *", "test *", "du *", "jq *", "mkdir *"];
 
 // brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
-export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify"];
+export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify", "usage"];
 
 // 夜间整理记忆的会话：不管 bot 是不是全开，都只能读、只能改 memory/ 和写一份 outbox 报告，不能跑命令、不能联网。
 // 它要读 STATE.md 和记忆里抄来的外来文字，权限收紧才放心让它半夜自己跑。
@@ -176,7 +176,8 @@ export const remoteName = (cfg) => `${cfg.avatar ? cfg.avatar + " " : ""}${cfg.t
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
-export function claudeArgv(cfg, role, { model, effort, title, prompt }) {
+// session：{ id } 新会话用指定的会话 id；{ resume } 接着原来的会话（睡醒时）
+export function claudeArgv(cfg, role, { model, effort, title, prompt, session }) {
   const extra = role === "tidy" ? [] : writableDirs(cfg, role);
   const open = role !== "tidy" && isOpen(cfg); // 整理记忆永远是受限的
   return [
@@ -197,6 +198,7 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt }) {
     open ? "bypassPermissions" : "dontAsk",
     ...(open ? [] : ["--strict-mcp-config"]),
     ...(role === "brain" && cfg.brain?.remote ? ["--remote-control", remoteName(cfg)] : []),
+    ...(session?.resume ? ["--resume", session.resume] : session?.id ? ["--session-id", session.id] : []),
     ...(extra.length ? ["--add-dir", ...extra] : []),
     "-n",
     title,

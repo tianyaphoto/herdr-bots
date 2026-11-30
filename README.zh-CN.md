@@ -85,6 +85,8 @@ bot list                                      # 所有 bot 的状态
 bot status digest                             # 一个 bot 的详情：模型、在干嘛、worker、待批
 bot doctor                                    # 全面体检
 bot send digest "关注 AI 编程工具和开源模型"   # 留言
+bot feedback digest "太长了，控制在 5 条以内"   # 反馈：它会记进 memory/lessons.md，以后照着改
+bot usage                                      # 每个 bot 今天和最近 7 天用了多少 token、折合多少钱
 bot approve digest <id> [--note 话]           # 批待批（左栏也能点）
 bot restart digest                            # 改了配置后只换大脑
 bot stop digest                               # 停用（连 worker 一起结束）
@@ -110,11 +112,16 @@ bot stop digest                               # 停用（连 worker 一起结束
 {
   "title": "每日简报", "avatar": "📰", "enabled": true,
   "lang": "zh",                     // "zh"（默认）| "en"：bot 拿到的协议、通知和起步文件用哪种语言
-  "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
+  "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
+               "sleepMinutes": 30, "remote": false },
   // model：opus / sonnet / haiku 或完整模型 id；effort：low / medium / high / xhigh / max，不写用 Claude Code 默认
-  // rotateHours：会话跑满多少小时、闲着时换新；remote：见「在手机上看 bot」
+  // rotateHours / rotateTokens：会话跑满多少小时、或上下文超过多少 token，闲着时换新会话
+  // sleepMinutes：闲多久就休眠（默认 30；remote 的 bot 默认 0 = 不睡）；quietHours：可选，比如 "23:00-07:00"，这段时间不叫醒（默认不设 = 全天都工作）
+  // remote：见「在手机上看 bot」。休眠和省钱见「休眠和控制成本」
   "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120 },
   "memoryTidy": { "enabled": true, "at": "03:00", "model": "sonnet" },   // 夜里整理记忆
+  "retro":   { "enabled": true, "when": "weekly sun 20:00" },          // 每周复盘，见「越用越好」
+  "budget":  { "dailyUSD": 20 },    // 每日上限（按 API 价折算），到了就不再自动叫醒；不写 = 不限
   "skills":  ["my-skill"],          // 软链进 bot 的 .claude/skills/（只加载项目设置时，用户技能不会自动加载）
   "schedule": [                     // "daily 09:00" | "weekly mon 09:30" | "every 6h"
     { "id": "daily-digest", "when": "daily 09:00", "task": "到点时放进收件箱的话" }
@@ -189,6 +196,32 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 ```
 
 新 bot 第一晚只记基线。不想要就写 `"memoryTidy": { "enabled": false }`。
+
+## 休眠和控制成本
+
+钱主要花在**上下文长度 × 调用次数**上：大脑每调用一次模型，都要把整段会话重新读一遍（缓存命中也按 1 折算）。会话越长，每做一件事越贵。闲着本身不花钱。
+
+- **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token；Claude Code 全开模式光起步就有 5–6 万），大脑闲下来 5 分钟后换新会话。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。
+- **休眠**：大脑闲了 `brain.sleepMinutes`（默认 30 分钟）就关掉进程。有新事件时再叫醒：会话还短就用 `claude --resume` 接着原来的会话（刚才聊到哪都还在），太长或跑满 `rotateHours` 就开新会话。worker 不随大脑休眠，回报照样叫醒它。手机可见（`remote: true`）的 bot 默认不睡，因为睡着时手机上找不到它；要睡就显式写 `sleepMinutes`。
+- **安静时段** `brain.quietHours`：比如 `"23:00-07:00"`，这段时间到点的日程、worker 回报都先压在收件箱，不叫醒；你的留言、反馈、批复照样叫醒。
+- **每日上限** `budget.dailyUSD`：今天按 API 价折算的用量到了上限，弹一次通知，今天不再自动叫醒（你的话照样叫醒）。
+- **看用量**：`bot usage [bot] [--days 7]` 按 bot、按模型列今天和最近几天用了多少 token、折合多少钱；`bot status` 也显示今天的用量和当前会话的上下文长度。数据来自 Claude Code 的会话记录（`~/.claude/projects/`），大脑、worker、夜间整理都算。订阅用户不按这个价付钱，它用来比谁花得多、改完省了多少。
+
+```sh
+bot usage            # 所有 bot
+bot usage digest --days 30
+```
+
+省钱的顺序：先看 `bot usage` 谁最贵 → 贵的多半是大脑上下文太长或大脑自己在干活（应该派 worker）→ 调 `rotateTokens`、把例行 bot 的大脑换成 sonnet、机械活的 worker 用 haiku。
+
+## 越用越好：反馈和每周复盘
+
+```sh
+bot feedback <bot> "今天的简报太长了，控制在 5 条以内"
+```
+
+- **反馈**：进收件箱（`kind: feedback`，算你本人的话，安静时段也会叫醒）。协议要求大脑先把它记进 `memory/lessons.md`（日期、什么事、以后怎么做、你的原话），再照着改；以后每次启动必读这个文件，派活时写进简报。你在终端里直接纠正它、批复里写的理由、拒掉的待批，也按反馈处理。夜间整理只合并重复，不删你的意思。
+- **每周复盘**：框架自带的日程（`retro.when`，默认周日 20:00；那一周什么都没发生就跳过）。大脑派 worker 汇总这周的产出、你的反馈和用量，写 `outbox/<日期>-周复盘.md`：做了什么、你满意和不满意的地方、最花钱的是哪类活、下周改哪 1–3 件事。能落成规矩的进 `lessons.md`；要改 `CLAUDE.md` 的提待批（写清改哪段、改成什么、为什么），你批了才改。不要就写 `"retro": { "enabled": false }`。
 
 ## 防 prompt 注入的护栏
 

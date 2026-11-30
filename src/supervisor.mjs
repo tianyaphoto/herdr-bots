@@ -11,6 +11,7 @@ import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, claudeArgv, isOpen } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
+import * as usage from "./usage.mjs";
 
 const MIN = 60000;
 const IDLE = new Set(["idle", "done"]);
@@ -20,6 +21,34 @@ export const BOOT_GRACE_MS = 30000; // 刚启动的 brain 先别打扰
 export const CRASH_WINDOW_MS = 10 * MIN;
 export const CRASH_LIMIT = 3;
 export const BACKOFF_MS = 15 * MIN;
+export const ROTATE_IDLE_MS = 5 * MIN; // 闲下来至少这么久才换会话 / 睡：你可能正在终端里跟它说话
+export const RETRO_ID = "retro";
+// 这些事件是用户本人的话：安静时段、超预算时也照样叫醒
+// 锚定整个文件名：worker 任务名、bot 名也可能叫 feedback，不能被当成用户的话
+const URGENT = /^\d{8}-\d{4}-(user-message|approved|rejected|feedback)(-\d+)?\.md$/;
+export const ROTATE_MIN_GROWTH = 20000; // 比会话起步时至少涨了这么多才按大小换，门槛设太低也不会换个不停
+
+/** 闲多久就睡（毫秒）。0 = 不睡。手机可见（remote）的 bot 默认不睡：睡着时手机上找不到它。 */
+export const sleepMs = (cfg) => Math.max(0, Number(cfg.brain?.sleepMinutes ?? (cfg.brain?.remote ? 0 : 30)) || 0) * MIN;
+/** 上下文超过这么多 token 就换新会话（闲下来时）。 */
+export const rotateTokens = (cfg) => Number(cfg.brain?.rotateTokens) || 120000;
+
+/** "23:00-07:00" 这种安静时段，now 在不在里面（可以跨午夜）。写错或没写返回 false。 */
+export function inQuiet(spec, now) {
+  const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(String(spec ?? "").trim());
+  if (!m) return false;
+  const d = new Date(now);
+  const t = d.getHours() * 60 + d.getMinutes();
+  const a = Number(m[1]) * 60 + Number(m[2]);
+  const b = Number(m[3]) * 60 + Number(m[4]);
+  return a <= b ? t >= a && t < b : t >= a || t < b;
+}
+
+/** 睡醒时能不能接着原来的会话：会话还短、没跑太久。 */
+export function canResume(cfg, rt, ctx, now) {
+  if (!rt.sessionId || !ctx) return false;
+  return ctx < rotateTokens(cfg) && now - (rt.sessionStartedMs ?? 0) < (cfg.brain?.rotateHours ?? 24) * 60 * MIN;
+}
 
 /**
  * 决定这一轮要做什么。
@@ -44,7 +73,8 @@ export function tidyDue(cfg, rt, stateMtime, now) {
   return stateMtime > (rt.lastTidyMs ?? 0);
 }
 
-export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0 }) {
+// activityMtime：不是守护进程写的动静（outbox、inbox/done、memory/ 最新的修改时间）；守护进程自己天天往 STATE.md 追加，不能拿它判断“有没有事”
+export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0, activityMtime = stateMtime, ctx = 0, usageToday = 0 }) {
   const L = tr(cfg.lang);
   const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, starts: [], ...structuredClone(prev) };
   const actions = [];
@@ -59,8 +89,15 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   if (labels["herdr.tab"]) rt.tabId = labels["herdr.tab"];
 
   // 日程：停用时只推进基线，不攒一堆事件等恢复时一起炸。
-  const { due, fired, invalid } = dueEvents(cfg.schedule, rt.lastFired, now);
+  // 每周复盘是框架自带的日程；那一周什么都没发生（STATE.md 没动过）就跳过，不白花钱。
+  const retroOn = cfg.retro?.enabled !== false && Boolean(cfg.retro?.when);
+  const sched = [...(cfg.schedule ?? []), ...(retroOn ? [{ id: RETRO_ID, when: cfg.retro.when, task: L.retroTask(CLI, cfg.name) }] : [])];
+  let { due, fired, invalid } = dueEvents(sched, rt.lastFired, now);
   rt.lastFired = fired;
+  if (due.some((d) => d.id === RETRO_ID)) {
+    if (activityMtime > (rt.lastRetroMs ?? 0)) rt.lastRetroMs = now;
+    else due = due.filter((d) => d.id !== RETRO_ID);
+  }
   if (cfg.enabled && due.length) actions.push({ type: "fire", items: due });
   for (const bad of invalid) {
     const key = `badschedule:${bad.id}:${bad.when}`;
@@ -71,14 +108,43 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
 
   if (!cfg.enabled) {
+    rt.asleep = false;
     if (brain) actions.push({ type: "kill-brain", reason: L.killDisabled });
     for (const w of workers) actions.push({ type: "reap", worker: w, reason: L.reapDisabled }); // worker 不随 brain 结束（outlive-parent）
     return { actions, rt };
   }
 
+  // ---- 安静时段、超预算：先不叫醒（用户本人的话除外），事件留在收件箱里等着 ----
+  const budget = Number(cfg.budget?.dailyUSD) || 0;
+  const overBudget = budget > 0 && usageToday >= budget;
+  if (overBudget) {
+    const key = `budget:${new Date(now).toDateString()}`;
+    if (!rt.notified[key]) {
+      rt.notified[key] = now;
+      actions.push({ type: "notify", key, title: L.budgetTitle(title), body: L.budgetBody(usageToday, budget) });
+    }
+  }
+  const urgent = inbox.some((f) => URGENT.test(f));
+  const held = (overBudget || inQuiet(cfg.brain?.quietHours, now)) && !urgent;
+
   // ---- brain 不在：拉起来（反复崩溃就退避，并通知用户）----
   if (!brain) {
     const manual = rt.restartReason; // bot restart：用户要的，不算崩溃，也不受退避限制
+    if (!manual && rt.asleep) {
+      // 睡着：有事才醒。会话还短就接着原来的会话（--resume），太长或太久就开新会话。
+      if (!inbox.length || held) return { actions, rt };
+      const resume = canResume(cfg, rt, ctx, now) ? rt.sessionId : null;
+      rt.asleep = false;
+      rt.brainStartedMs = now;
+      rt.brainIdleSince = null;
+      rt.announced = [...inbox];
+      rt.lastWakeMs = now;
+      actions.push({ type: "start", reason: L.reasonWake, resume, files: [...inbox] });
+      return { actions, rt };
+    }
+    rt.asleep = false;
+    // 崩了 / 被关了，又正在安静时段或超预算：有事件压着就先不拉起，免得新会话按「启动时」把压着的事件处理掉
+    if (!manual && held && inbox.length) return { actions, rt };
     if (!manual) {
       if (rt.backoffUntil && now < rt.backoffUntil) return { actions, rt };
       rt.starts = rt.starts.filter((t) => now - t < CRASH_WINDOW_MS);
@@ -95,12 +161,14 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
     rt.restartReason = null;
     rt.backoffUntil = manual ? null : rt.backoffUntil;
     rt.brainStartedMs = now;
+    rt.brainIdleSince = null;
     rt.announced = [...inbox];
     rt.lastWakeMs = now;
     actions.push({ type: "start", reason });
     return { actions, rt };
   }
 
+  rt.asleep = false; // 大脑在就不是睡着（睡觉时关进程失败的话，别留着这个标记）
   const status = brain.status ?? null;
   // runtime.json 丢了也能算出会话跑了多久：退回 hc 记的创建时间
   rt.brainStartedMs ??= brainInfo?.created_ms ?? now;
@@ -120,7 +188,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
 
   // ---- 有新事件、brain 闲着：叫醒 ----
   const fresh = inbox.filter((f) => !rt.announced.includes(f));
-  if (inbox.length && IDLE.has(status) && age > BOOT_GRACE_MS && (fresh.length || now - (rt.lastWakeMs ?? 0) > WAKE_REMIND_MS)) {
+  if (inbox.length && !held && IDLE.has(status) && age > BOOT_GRACE_MS && (fresh.length || now - (rt.lastWakeMs ?? 0) > WAKE_REMIND_MS)) {
     actions.push({ type: "wake", files: inbox, fresh, prev: { announced: rt.announced, lastWakeMs: rt.lastWakeMs } });
     rt.announced = [...inbox];
     rt.lastWakeMs = now;
@@ -133,7 +201,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
     // 第一次见到这个 bot（新建的，或刚升级）：只记基线，从下一个夜里开始整理
     rt.lastTidyMs = now;
     rt.lastTidyDate = localDate(now);
-  } else if (tidyDue(cfg, rt, stateMtime, now) && !workers.some((w) => w.name === tidyName && w.state !== "finished")) {
+  } else if (tidyDue(cfg, rt, activityMtime, now) &&!workers.some((w) => w.name === tidyName && w.state !== "finished")) {
     rt.lastTidyDate = localDate(now);
     rt.lastTidyMs = now;
     actions.push({ type: "tidy" });
@@ -155,12 +223,36 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
   for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
 
-  // ---- 会话跑太久：闲下来时换一个新会话（状态都在文件里，换了不丢）----
+  // ---- 会话太长或跑太久：闲下来时换新会话；闲久了就睡（状态都在文件里，换了、睡了都不丢）----
+  if (IDLE.has(status)) rt.brainIdleSince ??= now;
+  else rt.brainIdleSince = null;
+  const idleFor = rt.brainIdleSince ? now - rt.brainIdleSince : 0;
+  const waking = actions.some((a) => a.type === "wake");
+  const sessionAge = now - (rt.sessionStartedMs ?? rt.brainStartedMs);
   const rotateMs = (cfg.brain.rotateHours ?? 24) * 60 * MIN;
+  // 记下这个会话第一次量到的上下文当起点；比起点涨够了才算“太长”
+  if (rt.sessionId && ctx && rt.baseCtxFor !== rt.sessionId) {
+    rt.baseCtx = ctx;
+    rt.baseCtxFor = rt.sessionId;
+  }
+  const tooBig = ctx > rotateTokens(cfg) && ctx - (rt.baseCtxFor === rt.sessionId ? rt.baseCtx ?? 0 : 0) >= ROTATE_MIN_GROWTH;
   const busyWorkers = workers.some((w) => w.state !== "finished" && !IDLE.has(w.status));
-  if (IDLE.has(status) && age > rotateMs && !inbox.length && !busyWorkers && !actions.some((a) => a.type === "wake")) {
-    rt.rotating = true;
-    actions.push({ type: "kill-brain", reason: L.killRotate(Math.round(age / 3600000)) });
+  const calm = IDLE.has(status) && !waking && age > BOOT_GRACE_MS && idleFor >= ROTATE_IDLE_MS;
+  const sMs = sleepMs(cfg);
+  if (calm && !inbox.length && !busyWorkers && (sessionAge > rotateMs || tooBig)) {
+    const why = tooBig ? L.killTooBig(Math.round(ctx / 1000)) : L.killRotate(Math.round(sessionAge / 3600000));
+    if (sMs > 0) {
+      // 会睡的 bot：直接睡，下次有事开新会话（不接这个太长的会话）
+      rt.asleep = true;
+      rt.sessionId = null;
+      actions.push({ type: "sleep", reason: why });
+    } else {
+      rt.rotating = true;
+      actions.push({ type: "kill-brain", reason: why });
+    }
+  } else if (sMs > 0 && calm && idleFor >= sMs && (!inbox.length || held)) {
+    rt.asleep = true; // 留着 sessionId：醒来时会话还短就接着用
+    actions.push({ type: "sleep", reason: L.sleepIdle(Math.round(idleFor / MIN)) });
   }
   return { actions, rt };
 }
@@ -221,6 +313,7 @@ export function describeEvent(file, lang) {
     kind === "user-message" ? L.evUser
     : kind === "approved" ? L.evApproved
     : kind === "rejected" ? L.evRejected
+    : kind === "feedback" ? L.evFeedback
     : m(/^worker-(.+)$/) ? L.evWorker(m(/^worker-(.+)$/))
     : m(/^bot-message-(.+)$/) ? L.evBot(m(/^bot-message-(.+)$/))
     : m(/^schedule-(.+)$/) ? L.evSchedule(m(/^schedule-(.+)$/))
@@ -228,16 +321,27 @@ export function describeEvent(file, lang) {
   return lang === "en" ? `${what} (${file})` : `${what}（${file}）`;
 }
 
+const eventList = (cfg, files) =>
+  files.slice(0, 6).map((f) => describeEvent(f, cfg.lang)).join(cfg.lang === "en" ? "; " : "、") + (files.length > 6 ? tr(cfg.lang).wakeMore(files.length) : "");
+
 // 守护进程只能以“用户输入”的身份把话发进 Claude Code，手机上会显示成用户的气泡。
 // 所以开头写明是谁发的、为什么发，原因要写准（不是用户做的事别写成用户），短到一眼看完。
 function bootPrompt(cfg, reason) {
   return tr(cfg.lang).boot(cfg.title || cfg.name, reason);
 }
 
-function startBrain(cfg, rt, reason) {
+function startBrain(cfg, rt, reason, { resume = null, files = [] } = {}) {
   writeSettings(cfg);
   const name = brainName(cfg.name);
-  const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, effort: cfg.brain.effort, title: `bot ${cfg.name}`, prompt: bootPrompt(cfg, reason) });
+  const L = tr(cfg.lang);
+  // 每个新会话自己定会话 id，守护进程才找得到它的记录（算上下文多长、睡醒接着用）
+  const sid = resume || crypto.randomUUID();
+  const prompt = resume ? L.wakeResume(files.length, eventList(cfg, files)) : bootPrompt(cfg, reason);
+  const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, effort: cfg.brain.effort, title: `bot ${cfg.name}`, prompt, session: resume ? { resume: sid } : { id: sid } });
+  if (!resume) {
+    rt.sessionId = sid;
+    rt.sessionStartedMs = Date.now();
+  }
   const r = hc.run(argv, {
     name,
     cwd: botDir(cfg.name),
@@ -245,7 +349,7 @@ function startBrain(cfg, rt, reason) {
     labels: { "bot.name": cfg.name, "bot.role": "brain", "herdr.space": rt.spaceId || randomId("sp"), "herdr.tab": rt.tabId || randomId("tb") },
   });
   rt.brainAddress = r?.address ?? r?.terminal?.address ?? null;
-  store.appendState(cfg.name, tr(cfg.lang).stStart(reason, rt.brainAddress));
+  store.appendState(cfg.name, resume ? L.stResume(rt.brainAddress) : L.stStart(reason, rt.brainAddress));
   return rt.brainAddress;
 }
 
@@ -275,8 +379,13 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           store.log(name, `fire ${a.items.map((i) => i.id).join(",")}`);
           break;
         case "start":
-          startBrain(cfg, rt, a.reason);
-          store.log(name, `start brain (${a.reason}) -> ${rt.brainAddress}`);
+          startBrain(cfg, rt, a.reason, { resume: a.resume, files: a.files });
+          store.log(name, `start brain (${a.resume ? `resume ${a.resume}` : a.reason}) -> ${rt.brainAddress}`);
+          break;
+        case "sleep":
+          if (brain) hc.killAndRemove(brain.address);
+          store.appendState(name, L.stSleep(a.reason));
+          store.log(name, `sleep: ${a.reason}`);
           break;
         case "kill-brain":
           if (brain) hc.killAndRemove(brain.address);
@@ -284,8 +393,7 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           store.log(name, `kill brain: ${a.reason}`);
           break;
         case "wake": {
-          const list = a.files.slice(0, 6).map((f) => describeEvent(f, cfg.lang)).join(cfg.lang === "en" ? "; " : "、") + (a.files.length > 6 ? L.wakeMore(a.files.length) : "");
-          hc.send(brain.address, L.wake(a.files.length, a.fresh.length, list));
+          hc.send(brain.address, L.wake(a.files.length, a.fresh.length, eventList(cfg, a.files)));
           store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
           break;
         }
@@ -312,7 +420,10 @@ export function apply(cfg, rt, actions, { brain } = {}) {
       }
     } catch (e) {
       store.log(name, `action ${a.type} failed: ${e.message}`);
-      if (a.type === "start") rt.brainAddress = null;
+      if (a.type === "start") {
+        rt.brainAddress = null;
+        if (a.resume) rt.sessionId = null; // 接不上原来的会话：下一轮开新会话
+      }
       if (a.type === "wake") Object.assign(rt, a.prev); // 没叫醒：下一轮重试，而不是等 30 分钟
     }
   }
@@ -320,7 +431,7 @@ export function apply(cfg, rt, actions, { brain } = {}) {
 }
 
 /** 给左栏插件看的快照。 */
-export function writeUiState(cfg, rt, { brain, workers, inbox }) {
+export function writeUiState(cfg, rt, { brain, workers, inbox, ctx = 0, spend = null }) {
   const name = cfg.name;
   const pending = store.approvals(name).filter((a) => a.status === "pending");
   const out = store.outbox(name);
@@ -337,6 +448,11 @@ export function writeUiState(cfg, rt, { brain, workers, inbox }) {
     outbox: out.slice(0, 10).map((o) => ({ id: o.id, title: o.title, seen: o.seen })),
     unread: out.filter((o) => !o.seen).length,
     now: store.nowLine(name),
+    sleeping: !brain && Boolean(rt.asleep),
+    resumable: Boolean(rt.asleep && rt.sessionId),
+    ctxTokens: brain || rt.asleep ? ctx : 0,
+    rotateTokens: rotateTokens(cfg),
+    spend,
     backoffUntil: rt.backoffUntil && rt.backoffUntil > Date.now() ? rt.backoffUntil : null,
     alerts: rt.alerts ?? [],
     updatedMs: Date.now(),
@@ -392,6 +508,27 @@ function answerFirstRunDialogs(cfg, address) {
   }
 }
 
+/**
+ * 这个 bot 最近一次“真有事”的时间：处理完的事件（inbox/done）和发给用户的报告（outbox）里最新的修改时间。
+ * 不算守护进程自己写的 STATE.md、记忆整理和周复盘自己的报告、复盘事件本身，免得它们互相触发、每天每周都跑。
+ */
+export function lastActivity(name) {
+  const SELF = /记忆整理|memory-tidy|周复盘|weekly-retro|schedule-retro/;
+  let latest = 0;
+  for (const dir of [path.join(botDir(name), "outbox"), path.join(botDir(name), "inbox", "done")]) {
+    let files = [];
+    try {
+      files = fs.readdirSync(dir).filter((f) => f.endsWith(".md") && !SELF.test(f));
+    } catch {}
+    for (const f of files) {
+      try {
+        latest = Math.max(latest, fs.statSync(path.join(dir, f)).mtimeMs);
+      } catch {}
+    }
+  }
+  return latest;
+}
+
 export function tickBot(name, terminals, now = Date.now()) {
   const cfg = store.loadConfig(name);
   const live = terminals.filter((t) => t.state === "live");
@@ -405,7 +542,18 @@ export function tickBot(name, terminals, now = Date.now()) {
   try {
     stateMtime = fs.statSync(path.join(botDir(name), "STATE.md")).mtimeMs;
   } catch {}
-  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime });
+  const activityMtime = lastActivity(name);
+  const ctx = prev.sessionId ? usage.contextTokens(usage.transcriptOf(prev.sessionId, usage.PROJECTS, usage.projectDirs(name))) : 0;
+  let spend = null;
+  try {
+    const ledger = usage.scan(name, { now });
+    const t = usage.today(ledger, now);
+    const w = usage.total(ledger, usage.lastDays(7, now));
+    spend = { todayUsd: t.usd, todayTokens: t.tokens, weekUsd: w.usd, weekTokens: w.tokens };
+  } catch (e) {
+    store.log(name, `usage scan failed: ${e.message}`);
+  }
+  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, usageToday: spend?.todayUsd ?? 0 });
   apply(cfg, rt, actions, { brain });
   if (brain && !brain.status && isOpen(cfg)) {
     try {
@@ -415,7 +563,7 @@ export function tickBot(name, terminals, now = Date.now()) {
   // 新起的 brain 这一轮还不在 terminals 里：给界面一个占位
   const shownBrain = brain ?? (rt.brainAddress && actions.some((a) => a.type === "start") ? { address: rt.brainAddress, status: "starting" } : null);
   store.saveRuntime(name, rt);
-  writeUiState(cfg, rt, { brain: actions.some((a) => a.type === "kill-brain") ? null : shownBrain, workers, inbox: store.inboxItems(name) });
+  writeUiState(cfg, rt, { brain: actions.some((a) => a.type === "kill-brain" || a.type === "sleep") ? null : shownBrain, workers, inbox: store.inboxItems(name), ctx, spend });
   return actions;
 }
 
@@ -447,6 +595,13 @@ export function restartBrain(name, { force = false, reason } = {}) {
       rt.restartReason = reason || tr(store.loadConfig(name).lang).reasonRestart;
       store.saveRuntime(name, rt);
       hc.killAndRemove(brain.address);
+    } else {
+      // 睡着的 bot 也能重启：直接开新会话
+      const rt = store.loadRuntime(name);
+      if (rt.asleep) {
+        rt.restartReason = reason || tr(store.loadConfig(name).lang).reasonRestart;
+        store.saveRuntime(name, rt);
+      }
     }
     return tickBot(name, hc.ls({ all: true })).map((a) => a.type);
   } finally {

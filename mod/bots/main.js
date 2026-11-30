@@ -8,7 +8,7 @@ import { terminals, run, theme, props, exec, readTextFile, watchFolder, home, op
 import * as fs from "fs/promises";
 
 const RANK = { blocked: 5, error: 5, done: 3, working: 2, starting: 1, idle: 1 };
-const WORD = { blocked: "在等你", error: "出错了", done: "做完了", working: "在干活", starting: "启动中", idle: "空闲", off: "已停用", down: "没在跑" };
+const WORD = { blocked: "在等你", error: "出错了", done: "做完了", working: "在干活", starting: "启动中", idle: "空闲", sleeping: "睡着了", off: "已停用", down: "没在跑" };
 
 function ago(ms) {
   if (!ms) return "";
@@ -104,7 +104,7 @@ export default class Bots extends View {
 
   statusOf(b) {
     if (b.enabled === false) return "off";
-    if (!b.brain) return "down";
+    if (!b.brain) return b.sleeping ? "sleeping" : "down";
     const live = terminals().find((t) => t.address === b.brain.address && t.state === "live");
     const s = live?.status ?? b.brain.status;
     return s === "error" ? "blocked" : s ?? "idle";
@@ -115,10 +115,10 @@ export default class Bots extends View {
   }
 
   dot(t, s, size = 8) {
-    const color = { blocked: t.blocked, done: t.done, working: t.working, idle: t.idle, starting: t.dim, off: t.dim, down: t.blocked }[s] ?? t.unknown;
+    const color = { blocked: t.blocked, done: t.done, working: t.working, idle: t.idle, starting: t.dim, sleeping: t.dim, off: t.dim, down: t.blocked }[s] ?? t.unknown;
     const el = div().w(size).h(size).rounded(size).flex_none();
     if (s === "working") return el.bg(color).loop("opacity", { from: 0.35, to: 1, period: 1200 });
-    if (s === "off" || s === "idle" || s === "starting") return el.border(1.5).border_color(color);
+    if (s === "off" || s === "idle" || s === "starting" || s === "sleeping") return el.border(1.5).border_color(color);
     return el.bg(color);
   }
 

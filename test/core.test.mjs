@@ -37,7 +37,7 @@ test("第一次见到只记基线；到点触发一次；睡过头补一次", ()
   assert.equal(r.due.length, 1);
 });
 
-const cfg = { name: "yt", title: "YT", enabled: true, schedule: [], brain: { model: "opus", rotateHours: 24 }, workers: { max: 2, model: "sonnet", reapIdleMinutes: 120 } };
+const cfg = { name: "yt", title: "YT", enabled: true, schedule: [], brain: { model: "opus", rotateHours: 24, sleepMinutes: 0 }, workers: { max: 2, model: "sonnet", reapIdleMinutes: 120 } };
 const types = (r) => r.actions.map((a) => a.type);
 const now = at("2026-11-30T12:00:00");
 
@@ -94,7 +94,7 @@ test("worker 闲置超时被收掉，退出的也收掉", () => {
 });
 
 test("会话跑满 rotateHours 且闲着、没事件、没 worker 在忙：换新会话", () => {
-  const rt = { brainStartedMs: now - 25 * 3600000 };
+  const rt = { brainStartedMs: now - 25 * 3600000, brainIdleSince: now - 6 * MIN };
   const r = decide({ cfg, rt, brain: { address: "t9", status: "idle" }, now });
   assert.deepEqual(types(r), ["kill-brain"]);
   assert.equal(r.rt.rotating, true);
@@ -132,8 +132,8 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
   const w = workerSettings(c).permissions;
   const botRules = (list) => list.filter((a) => a.includes("/bin/bot"));
   // brain：只有 worker/workers/reap/tell/peek/done/notify，且第二个词必须是自己的名字
-  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify) yt( \*)?\)$/, r);
-  assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|new|start|stop|install|report) /.test(r)));
+  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify|usage) yt( \*)?\)$/, r);
+  assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|feedback|new|start|stop|install|report) /.test(r)));
   // worker：只能 report 给自己的 bot
   assert.deepEqual(botRules(w.allow), [w.allow.find((a) => a.includes("/bin/bot report yt *"))]);
   for (const s of [b, w]) {
@@ -181,7 +181,9 @@ test("写错的日程只跳过这一项并通知一次，bot 照常运转", () =
 });
 
 test("runtime.json 丢了：会话时长退回 hc 的创建时间，照样能换新会话", () => {
-  const r = decide({ cfg, rt: {}, brain: { address: "t9", status: "idle" }, brainInfo: { created_ms: now - 30 * 3600000, labels: {} }, now });
+  const r0 = decide({ cfg, rt: {}, brain: { address: "t9", status: "idle" }, brainInfo: { created_ms: now - 30 * 3600000, labels: {} }, now });
+  assert.deepEqual(types(r0), [], "刚看到它闲下来：先等几分钟，免得你正在终端里跟它说话");
+  const r = decide({ cfg, rt: r0.rt, brain: { address: "t9", status: "idle" }, brainInfo: { created_ms: now - 30 * 3600000, labels: {} }, now: now + 6 * MIN });
   assert.deepEqual(types(r), ["kill-brain"]);
 });
 

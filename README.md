@@ -85,6 +85,8 @@ bot list                                       # every bot and its status
 bot status digest                              # one bot: model, what it's doing, workers, approvals
 bot doctor                                     # health check for everything
 bot send digest "Follow AI coding tools and open models"   # leave a message
+bot feedback digest "Too long; keep it to 5 items"         # feedback it remembers (memory/lessons.md)
+bot usage                                      # tokens and API-price cost per bot, today and last 7 days
 bot approve digest <id> [--note text]          # approve (or click in the sidebar)
 bot restart digest                             # replace just the brain after editing its config
 bot stop digest                                # disable (ends its workers too)
@@ -110,11 +112,16 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
 {
   "title": "Daily digest", "avatar": "📰", "enabled": true,
   "lang": "en",                     // "en" | "zh" (default): language of the protocol, notices and starter files the bot gets
-  "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "remote": false },
+  "brain":   { "model": "opus", "effort": "medium", "rotateHours": 24, "rotateTokens": 120000,
+               "sleepMinutes": 30, "remote": false },
   // model: opus / sonnet / haiku or a full model id; effort: low / medium / high / xhigh / max (omit for Claude Code's default)
-  // rotateHours: replace the session after this many hours, when idle; remote: see "Watch a bot from your phone"
+  // rotateHours / rotateTokens: start a fresh session after this many hours, or once the context passes this many tokens, when idle
+  // sleepMinutes: sleep after this long idle (default 30; 0 = never; remote bots default to 0); quietHours: optional, e.g. "23:00-07:00", don't wake in this window (off by default = works around the clock)
+  // remote: see "Watch a bot from your phone". Sleep and cost: see "Sleep and cost control"
   "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120 },
   "memoryTidy": { "enabled": true, "at": "03:00", "model": "sonnet" },   // nightly memory cleanup
+  "retro":   { "enabled": true, "when": "weekly sun 20:00" },          // weekly retro, see "Getting better over time"
+  "budget":  { "dailyUSD": 20 },    // daily cap at API prices; once hit, no more automatic wakes today (omit = no cap)
   "skills":  ["my-skill"],          // symlinked into the bot's .claude/skills/ (user skills don't load with project-only settings)
   "schedule": [                     // "daily 09:00" | "weekly mon 09:30" | "every 6h"
     { "id": "daily-digest", "when": "daily 09:00", "task": "Text dropped into the inbox when it fires" }
@@ -189,6 +196,32 @@ bot memory-tidy <bot>              # tidy now instead of tonight
 ```
 
 A new bot only records a baseline on its first night. Turn it off with `"memoryTidy": { "enabled": false }`.
+
+## Sleep and cost control
+
+Most of the spend is **context length × number of calls**: each time the brain calls the model, it re-reads the whole session (cache hits still cost a tenth of the input price). The longer the session, the more every action costs. Sitting idle costs nothing.
+
+- **Fresh session by context size**: once the context passes `brain.rotateTokens` (default 120k tokens; an open-mode Claude Code session starts at 50–60k), the brain is replaced with a fresh session after it has been idle for 5 minutes. State lives in files, so nothing is lost. `rotateHours` (default 24) still applies as a backstop.
+- **Sleep**: after the brain has been idle for `brain.sleepMinutes` (default 30), its process is closed. A new event wakes it: if the session is still short it continues with `claude --resume` (it remembers the conversation); if it's too long or older than `rotateHours`, a fresh session starts. Workers don't sleep with the brain, and their reports wake it. Bots with `remote: true` don't sleep by default, because a sleeping bot disappears from your phone; set `sleepMinutes` explicitly to make one sleep.
+- **Quiet hours** `brain.quietHours`: e.g. `"23:00-07:00"`. Scheduled events and worker reports wait in the inbox during that window; your messages, feedback and approval answers still wake the bot.
+- **Daily cap** `budget.dailyUSD`: once today's usage at API prices hits the cap, you get one notification and the bot isn't woken automatically for the rest of the day (your own messages still wake it).
+- **See usage**: `bot usage [bot] [--days 7]` lists tokens and API-price cost per bot and per model for today and the last few days; `bot status` also shows today's usage and the current session's context length. The data comes from Claude Code's session logs (`~/.claude/projects/`) and covers the brain, workers and the nightly tidy. Subscription users aren't billed at these prices; use them to compare bots and to measure savings.
+
+```sh
+bot usage            # every bot
+bot usage digest --days 30
+```
+
+Where to save: check `bot usage` for the most expensive bot → usually its brain's context is too long, or the brain is doing work itself instead of delegating → tune `rotateTokens`, move routine bots' brains to sonnet, use haiku for mechanical workers.
+
+## Getting better over time: feedback and weekly retros
+
+```sh
+bot feedback <bot> "Today's digest was too long; keep it to 5 items"
+```
+
+- **Feedback** lands in the inbox (`kind: feedback`; it counts as your own words, so it wakes the bot even in quiet hours). The protocol tells the brain to record it in `memory/lessons.md` first (date, what it was about, what to do from now on, your words), then act on it; the brain reads that file every time it starts and puts the relevant rules into briefs. Correcting it directly in its terminal, reasons you give in approvals, and rejected approvals count as feedback too. The nightly tidy only merges duplicates there; it never drops what you meant.
+- **Weekly retro**: a schedule built into the framework (`retro.when`, Sundays 20:00 by default; skipped in a week where nothing happened). The brain sends a worker to sum up the week's output, your feedback and the usage, and writes `outbox/<date>-weekly-retro.md`: what got done, what you liked and disliked, which kind of work cost the most, and 1–3 things to change next week. Lessons that can become rules go into `lessons.md`; changes to `CLAUDE.md` are filed as approvals (which section, the exact new text, why) and made only after you approve. Turn it off with `"retro": { "enabled": false }`.
 
 ## Guardrails against prompt injection
 
