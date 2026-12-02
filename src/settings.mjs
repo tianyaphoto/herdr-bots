@@ -4,9 +4,9 @@
 // 这是安全边界：bot 会读网页、评论这类外来文字，里面可能藏着指令。
 // 例外：bot.json 写 "permissions": { "mode": "open" } 就不设边界，见 isOpen。
 import path from "node:path";
-import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome } from "./paths.mjs";
+import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome, PROTOCOL_FILES, mcpFile } from "./paths.mjs";
 import { guardHooks } from "./guard.mjs";
-import { readJson } from "./store.mjs";
+import { readJson, writeJson } from "./store.mjs";
 import { DANGER_BRIEF_EN } from "./i18n.mjs";
 
 // Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
@@ -45,7 +45,8 @@ const SECRET_READ = [
   "~/.config/gh/**",
   "~/.config/gcloud/**",
   "~/.claude.json",
-  `${fp(BOTS_HOME)}/*/.bot/worker-mcp.json`, // workers.mcp 从 ~/.claude.json 抄出来的服务器定义，带密钥
+  `${fp(BOTS_HOME)}/*/.bot/worker-mcp.json`, // workers.mcp / brain.mcp 从 ~/.claude.json 抄出来的服务器定义，带密钥
+  `${fp(BOTS_HOME)}/*/.bot/brain-mcp.json`,
   "~/.claude/.credentials.json",
   "~/Library/Keychains/**",
   "~/Library/Cookies/**",
@@ -72,7 +73,7 @@ function commonDeny(cfg) {
     "mcp__claude_ai_Gmail",
     "mcp__plugin_telegram_telegram",
     // 禁令只写 Edit(...)：Claude Code 的 Edit 禁令同时拦 Write，写 Write(...) 会报 "never matches"
-    ...["bot.json", "PROTOCOL.md", ".bot/**"].map((f) => `Edit(${fp(dir)}/${f})`),
+    ...["bot.json", ...PROTOCOL_FILES, ".bot/**"].map((f) => `Edit(${fp(dir)}/${f})`),
     ...roots.flatMap((r) => AUTOLOADED.map((f) => `Edit(${r}/${f})`)),
     ...SECRET_FILES.map((f) => `Edit(${f})`),
     ...SECRET_READ.map((f) => `Read(${f})`),
@@ -176,14 +177,20 @@ export function brainSettings(cfg) {
 // 不排除的话每个 worker 每一轮都要多读几千 token。
 const workerExcludes = (cfg) => ({ claudeMdExcludes: [...(cfg.settings?.claudeMdExcludes ?? []), path.join(botDir(cfg.name), "PROTOCOL.md")] });
 
-// workers.mcp（服务器名数组）：全开模式的 worker 只连这几个 MCP，[] = 一个都不连。不写 = 连用户配的全部。
+// workers.mcp / brain.mcp（服务器名数组）：全开模式的 worker / 大脑只连这几个 MCP，[] = 一个都不连。不写 = 连用户配的全部。
+// 大脑只拆解、派活，一般用不上 MCP：每个服务器的说明和工具清单都在开机包里，每次调用都要重读一遍。
 // 受限模式本来就不连 MCP（--strict-mcp-config），也不放行 mcp__ 工具，所以不管它，免得白抄一份密钥出来
-export const workerMcpOnly = (cfg) => isOpen(cfg) && Array.isArray(cfg.workers?.mcp);
+const mcpList = (cfg, role) => (role === "brain" ? cfg.brain?.mcp : role === "worker" ? cfg.workers?.mcp : undefined);
+export const mcpOnly = (cfg, role) => isOpen(cfg) && Array.isArray(mcpList(cfg, role));
 
-/** workers.mcp 点名的服务器，从用户的 ~/.claude.json 里抄出定义，写成 --mcp-config 文件的内容。找不到的名字跳过。 */
-export function workerMcpConfig(cfg, userConfig = path.join(HOME, ".claude.json")) {
+/** 点名的服务器，从用户的 ~/.claude.json 里抄出定义，写成 --mcp-config 文件（<role>-mcp.json）的内容。找不到的名字跳过。 */
+export function mcpConfig(cfg, role, userConfig = path.join(HOME, ".claude.json")) {
   const all = readJson(userConfig, {})?.mcpServers ?? {};
-  return { mcpServers: Object.fromEntries((cfg.workers?.mcp ?? []).filter((n) => all[n]).map((n) => [n, all[n]])) };
+  return { mcpServers: Object.fromEntries((mcpList(cfg, role) ?? []).filter((n) => all[n]).map((n) => [n, all[n]])) };
+}
+/** 这个角色限定了 MCP 就现写一份配置（改了 bot.json 不用等重启）。 */
+export function writeMcpConfig(cfg, role) {
+  if (mcpOnly(cfg, role)) writeJson(mcpFile(cfg.name, role), mcpConfig(cfg, role));
 }
 
 export function workerSettings(cfg) {
@@ -225,7 +232,7 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
   const away = role !== "tidy" && startsAway(cfg); // 整理记忆永远在家目录里跑
   const extra = role === "tidy" ? [] : [...new Set([...(away ? [botDir(cfg.name)] : []), ...writableDirs(cfg, role)])];
   const open = role !== "tidy" && isOpen(cfg); // 整理记忆永远是受限的
-  const mcpOnly = role === "worker" && workerMcpOnly(cfg);
+  const onlyMcp = mcpOnly(cfg, role);
   return [
     // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
     // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。
@@ -243,9 +250,9 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
     internal(cfg.name, `${role}-settings.json`),
     "--permission-mode",
     open ? "bypassPermissions" : "dontAsk",
-    ...(open && !mcpOnly ? [] : ["--strict-mcp-config"]),
+    ...(open && !onlyMcp ? [] : ["--strict-mcp-config"]),
     // --mcp-config 也是可变参数：后面紧跟的必须是选项（下面至少还有 -n），不能是提示词
-    ...(mcpOnly ? ["--mcp-config", internal(cfg.name, "worker-mcp.json")] : []),
+    ...(onlyMcp ? ["--mcp-config", mcpFile(cfg.name, role)] : []),
     ...(role === "brain" && cfg.brain?.remote ? ["--remote-control", remoteName(cfg)] : []),
     ...(session?.resume ? ["--resume", session.resume] : session?.id ? ["--session-id", session.id] : []),
     ...(extra.length ? ["--add-dir", ...extra] : []),

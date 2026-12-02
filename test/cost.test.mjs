@@ -153,14 +153,37 @@ test("安静时段里大脑不在：有事件压着、没事件都不拉起（�
   assert.deepEqual(types(decide({ cfg, rt: awake(), brain: null, inbox: ["20261130-1150-user-message.md"], now })), ["start"]);
 });
 
-test("审查修正：门槛设得比新会话起步还低，也要比起步涨够 2 万才换", () => {
+test("门槛设得比新会话起步还低，也要比起步涨够 rotateGrowthTokens（默认 6 万）才换", () => {
   const cfg = { ...base, brain: { ...base.brain, sleepMinutes: 0, rotateTokens: 50000 } };
   const rt = awake({ brainIdleSince: now - 10 * MIN });
   const r1 = decide({ cfg, rt, brain: idle, now, ctx: 62000 });
   assert.deepEqual(types(r1), [], "新会话起步 6.2 万，第一次量到的当起点");
   assert.equal(r1.rt.baseCtx, 62000);
-  assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 75000 })), []);
-  assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 83000 })), ["kill-brain"]);
+  assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 110000 })), []);
+  assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 123000 })), ["kill-brain"]);
+  // 涨幅门槛可调
+  const small = { ...cfg, brain: { ...cfg.brain, rotateGrowthTokens: 20000 } };
+  assert.deepEqual(types(decide({ cfg: small, rt: r1.rt, brain: idle, now: now + MIN, ctx: 83000 })), ["kill-brain"]);
+});
+
+test("起步量在开机那一轮做完、第一次闲下来时才量（中途量会偏小）", () => {
+  const cfg = { ...base, brain: { ...base.brain, sleepMinutes: 0 } };
+  const r1 = decide({ cfg, rt: awake(), brain: { address: "t9", status: "working" }, now, ctx: 65000 });
+  assert.equal(r1.rt.baseCtx, undefined, "还在干开机那一轮：不量");
+  const r2 = decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 88000 });
+  assert.equal(r2.rt.baseCtx, 88000);
+});
+
+test("起步就有 8.8 万的大脑：到 12 万不换（十几分钟换一次的老毛病），比起步涨够 6 万才换", () => {
+  const cfg = { ...base, brain: { ...base.brain, sleepMinutes: 0 } };
+  const rt = awake({ baseCtx: 88000, baseCtxFor: "s1", brainIdleSince: now - 10 * MIN });
+  assert.deepEqual(types(decide({ cfg, rt, brain: idle, now, ctx: 125000 })), []);
+  assert.deepEqual(types(decide({ cfg, rt, brain: idle, now, ctx: 149000 })), ["kill-brain"]);
+  assert.equal(canResume(cfg, rt, 125000, now), true, "睡醒时同一把尺子：还没到线就接着用");
+  assert.equal(canResume(cfg, rt, 149000, now), false);
+  // 起步小的大脑照旧按 rotateTokens 换
+  const slim = awake({ baseCtx: 40000, baseCtxFor: "s1", brainIdleSince: now - 10 * MIN });
+  assert.deepEqual(types(decide({ cfg, rt: slim, brain: idle, now, ctx: 121000 })), ["kill-brain"]);
 });
 
 test("强制线：上下文超过 rotateTokens 的 1.5 倍，收件箱有事也换，不再往旧会话里叫醒", () => {
@@ -189,8 +212,10 @@ test("强制线：上下文超过 rotateTokens 的 1.5 倍，收件箱有事也�
   assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateHardTokens: 150000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 160000 })), ["kill-brain"]);
   assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateHardTokens: 0 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 185000 })), ["wake"]);
   // 强制线设得比普通线还低：原因照样写上下文太长
-  const low = decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateTokens: 200000, rotateHardTokens: 100000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 110000 });
-  assert.match(low.actions[0].reason, /110k/);
+  const low = decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateTokens: 200000, rotateHardTokens: 100000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 160000 });
+  assert.match(low.actions[0].reason, /160k/);
+  // 强制线的涨幅门槛是 1.5 倍（9 万）：起步 6 万、到 14 万还不强制
+  assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateHardTokens: 100000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 140000 })), ["wake"]);
 });
 
 test("强制线：会睡的 bot 收件箱空就睡并丢掉会话，有事就直接换；安静时段压着的事件不触发新会话", () => {

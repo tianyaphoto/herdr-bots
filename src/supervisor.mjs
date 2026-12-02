@@ -5,10 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
-import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
+import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI, PROTOCOL_FILES } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
-import { brainSettings, workerSettings, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
+import { brainSettings, workerSettings, writeMcpConfig, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
 import { startTidy } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
@@ -27,14 +27,25 @@ export const RETRO_ID = "retro";
 // 锚定整个文件名：worker 任务名、bot 名也可能叫 feedback，不能被当成用户的话
 const URGENT = /^\d{8}-\d{4}-(user-message|approved|rejected|feedback)(-\d+)?\.md$/;
 export const ROTATE_HARD_IDLE_MS = MIN; // 超过强制线：这一轮做完闲下来这么久就换，不等 5 分钟、不等收件箱清空
-export const ROTATE_MIN_GROWTH = 20000; // 比会话起步时至少涨了这么多才按大小换，门槛设太低也不会换个不停
 
 /** 闲多久就睡（毫秒）。0 = 不睡。手机可见（remote）的 bot 默认不睡：睡着时手机上找不到它。 */
 export const sleepMs = (cfg) => Math.max(0, Number(cfg.brain?.sleepMinutes ?? (cfg.brain?.remote ? 0 : 30)) || 0) * MIN;
 /** 上下文超过这么多 token 就换新会话（闲下来时）。 */
 export const rotateTokens = (cfg) => Number(cfg.brain?.rotateTokens) || 120000;
+/** 强制线是普通线的几倍（默认值；涨幅门槛也按它放大）。 */
+const HARD_FACTOR = 1.5;
 /** 强制线：上下文超过这么多 token，收件箱有事也换（事件留给新会话）。忙的 bot 等不到“闲 5 分钟且收件箱空”。默认 rotateTokens 的 1.5 倍；0 = 不强制。 */
-export const rotateHardTokens = (cfg) => Math.max(0, Number(cfg.brain?.rotateHardTokens ?? Math.round(rotateTokens(cfg) * 1.5)) || 0);
+export const rotateHardTokens = (cfg) => Math.max(0, Number(cfg.brain?.rotateHardTokens ?? Math.round(rotateTokens(cfg) * HARD_FACTOR)) || 0);
+/**
+ * 比会话起步时至少涨了这么多才按大小换。新会话一开机就有固定的一截（系统提示、人设、技能清单、启动时读的交接），
+ * 换了也甩不掉；起步离 rotateTokens 太近时，只按 rotateTokens 换会十几分钟换一次，每次重写一遍缓存，换完每轮也没少读多少。
+ */
+export const rotateGrowthTokens = (cfg) => Math.max(0, Number(cfg.brain?.rotateGrowthTokens ?? 60000) || 0);
+/** 这个会话第一次量到的上下文（起步量）；还没量过按 0 算。 */
+const sessionBase = (rt) => (rt.sessionId && rt.baseCtxFor === rt.sessionId ? rt.baseCtx ?? 0 : 0);
+/** 实际换会话的线：超过 limit，而且比起步涨了至少 growth。状态栏显示的也是这条。 */
+export const rotateLine = (cfg, rt, limit = rotateTokens(cfg), growth = rotateGrowthTokens(cfg)) => Math.max(limit, sessionBase(rt) + growth);
+export const tooLong = (cfg, rt, ctx, limit, growth) => ctx > rotateLine(cfg, rt, limit, growth);
 /** worker 上下文超过这么多 token 就让它写交接收工，大脑派新 worker 接着做。workers.handoffTokens: 0 = 不管。 */
 export const handoffTokens = (cfg) => Math.max(0, Number(cfg.workers?.handoffTokens ?? 200000) || 0);
 
@@ -52,7 +63,7 @@ export function inQuiet(spec, now) {
 /** 睡醒时能不能接着原来的会话：会话还短、没跑太久。 */
 export function canResume(cfg, rt, ctx, now) {
   if (!rt.sessionId || !ctx) return false;
-  return ctx < rotateTokens(cfg) && now - (rt.sessionStartedMs ?? 0) < (cfg.brain?.rotateHours ?? 24) * 60 * MIN;
+  return !tooLong(cfg, rt, ctx) && now - (rt.sessionStartedMs ?? 0) < (cfg.brain?.rotateHours ?? 24) * 60 * MIN;
 }
 
 /**
@@ -197,16 +208,16 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
   for (const [k, at] of Object.entries(rt.notified)) if (now - at > 7 * 24 * 60 * MIN) delete rt.notified[k];
 
-  // 记下这个会话第一次量到的上下文当起点；比起点涨够了才算“太长”
-  if (rt.sessionId && ctx && rt.baseCtxFor !== rt.sessionId) {
+  // 记下这个会话的起步量：开机那一轮（读交接、记忆、收件箱）做完、第一次闲下来时量；比起点涨够了才算“太长”。
+  // 开机那一轮中途就量会偏小（第一条回复时还没读交接），换会话的线跟着偏低
+  if (rt.sessionId && ctx && rt.baseCtxFor !== rt.sessionId && IDLE.has(status)) {
     rt.baseCtx = ctx;
     rt.baseCtxFor = rt.sessionId;
   }
-  const grown = ctx - (rt.baseCtxFor === rt.sessionId ? rt.baseCtx ?? 0 : 0) >= ROTATE_MIN_GROWTH;
-  const tooBig = ctx > rotateTokens(cfg) && grown;
+  const tooBig = tooLong(cfg, rt, ctx);
   const hard = rotateHardTokens(cfg);
-  // 超过强制线：不再往这个会话里塞新事件，等它这一轮做完就换，事件留给新会话
-  const overHard = hard > 0 && ctx > hard && grown;
+  // 超过强制线：不再往这个会话里塞新事件，等它这一轮做完就换，事件留给新会话。涨幅门槛同样放大 1.5 倍
+  const overHard = hard > 0 && tooLong(cfg, rt, ctx, hard, rotateGrowthTokens(cfg) * HARD_FACTOR);
 
   // ---- 有新事件、brain 闲着：叫醒 ----
   const fresh = inbox.filter((f) => !rt.announced.includes(f));
@@ -322,6 +333,7 @@ function ensureSkills(cfg) {
 }
 
 // PROTOCOL.md 归框架管：每次写设置（大脑启动）时从 templates/common 刷新，框架改了协议，已有的 bot 也跟着更新。
+// 协议分两份：PROTOCOL.md 由人设 @ 导入、每次调用都重读，只放每轮用得上的；PROTOCOL-more.md 是遇到才读的细则（交接拆分、待批格式、复盘……）。
 // away：这个 bot 不在家目录启动时的启动目录。协议里的相对路径都是相对家目录写的，开头加一段说明。
 // 同事名册：这个 bot 现在能发消息的其他 bot（停用的不列，messageBlocked 也排除了自己），每个一行“名字 + 头像 + 职责”。
 // 职责取 bot.json 的 role，没写就用 title。启动时写进 PROTOCOL.md，大脑也能随时 bot peers 查最新的。
@@ -334,18 +346,20 @@ export function roster(me) {
   return lines.length ? lines.join("\n") : tr(me.lang).rosterEmpty;
 }
 
-export function renderProtocol(name, lang, away = null, cfg = store.withDefaults(name, { lang })) {
-  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: roster(cfg), OUTWARD_RULE: tr(lang).outwardRule(cfg.workers.allowOutward, isFull(cfg)), AUTONOMY: tr(lang).autonomyRule(isFull(cfg)) };
-  let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", "PROTOCOL.md"), "utf8");
-  if (away) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
-  for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{{${k}}}`, v);
+export function renderProtocol(name, lang, away = null, cfg = store.withDefaults(name, { lang }), file = PROTOCOL_FILES[0]) {
+  // 名册要扫一遍所有 bot，模板里有 {{ROSTER}} 才算
+  const vars = { NAME: name, CLI, REPO, BOT_DIR: botDir(name), HOME, ROSTER: () => roster(cfg), OUTWARD_RULE: tr(lang).outwardRule(cfg.workers.allowOutward, isFull(cfg)), AUTONOMY: tr(lang).autonomyRule(isFull(cfg)) };
+  let text = fs.readFileSync(path.join(REPO, "templates", lang === "en" ? "common-en" : "common", file), "utf8");
+  if (away && file === PROTOCOL_FILES[0]) text = text.replace("\n", `\n\n${tr(lang).awayNote(away)}\n`);
+  for (const [k, v] of Object.entries(vars)) if (text.includes(`{{${k}}}`)) text = text.replaceAll(`{{${k}}}`, typeof v === "function" ? v() : v);
   return text;
 }
 
 export function writeSettings(cfg) {
-  store.writeText(path.join(botDir(cfg.name), "PROTOCOL.md"), renderProtocol(cfg.name, cfg.lang, startsAway(cfg) ? workDir(cfg) : null, cfg));
+  for (const f of PROTOCOL_FILES) store.writeText(path.join(botDir(cfg.name), f), renderProtocol(cfg.name, cfg.lang, startsAway(cfg) ? workDir(cfg) : null, cfg, f));
   store.writeJson(internal(cfg.name, "brain-settings.json"), brainSettings(cfg));
   store.writeJson(internal(cfg.name, "worker-settings.json"), workerSettings(cfg));
+  writeMcpConfig(cfg, "brain");
   ensureSkills(cfg);
 }
 
@@ -507,7 +521,7 @@ export function writeUiState(cfg, rt, { brain, workers, inbox, ctx = 0, spend = 
     sleeping: !brain && Boolean(rt.asleep),
     resumable: Boolean(rt.asleep && rt.sessionId),
     ctxTokens: brain || rt.asleep ? ctx : 0,
-    rotateTokens: rotateTokens(cfg),
+    rotateTokens: rotateLine(cfg, rt),
     spend,
     backoffUntil: rt.backoffUntil && rt.backoffUntil > Date.now() ? rt.backoffUntil : null,
     alerts: rt.alerts ?? [],

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
 import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
-import { brainSettings, workerSettings, claudeArgv, workerMcpConfig } from "../src/settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, mcpConfig } from "../src/settings.mjs";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -299,6 +299,24 @@ test("PROTOCOL.md 从框架模板渲染，变量都替换掉", async () => {
   assert.ok(t.includes("你只做三件事：拆解、编排、验收"));
 });
 
+test("协议分两份：核心每次都读要短，细则遇到才读；两份都渲染、大脑都改不了", async () => {
+  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const { gateCheck } = await import("../src/guard.mjs");
+  const { botDir } = await import("../src/paths.mjs");
+  for (const lang of ["zh", "en"]) {
+    const core = renderProtocol("yt", lang);
+    const more = renderProtocol("yt", lang, "/w/space", undefined, "PROTOCOL-more.md");
+    assert.ok(core.includes(`${botDir("yt")}/PROTOCOL-more.md`), "核心里用完整路径指向细则（不在家目录启动的 bot 也找得到）");
+    assert.ok(!more.includes("{{") && !more.includes("/w/space"), "细则变量替换掉，启动目录说明只加在核心");
+    assert.ok(more.includes(lang === "en" ? "## User feedback" : "## 用户反馈") && more.includes(" usage yt"));
+    // 核心每次调用都要重读：给个预算，免得又慢慢长回去（渲染后，含命令完整路径；拆之前约 18KB / 20KB）
+    assert.ok(Buffer.byteLength(core) < (lang === "en" ? 12000 : 11500), `${lang} 核心协议 ${Buffer.byteLength(core)} 字节，超预算`);
+  }
+  const deny = brainSettings({ ...cfg, permissions: {} }).permissions.deny;
+  assert.ok(deny.some((d) => d.endsWith("/PROTOCOL-more.md)")));
+  assert.ok(gateCheck("Edit", { file_path: "/Users/x/bots/yt/PROTOCOL-more.md" }), "护栏也拦（全开模式靠它）");
+});
+
 test("bot.json 默认：权限全开、worker 上限 3、夜里整理记忆；写了 locked 就受限", async () => {
   const { withDefaults } = await import("../src/store.mjs");
   const d = withDefaults("x", {});
@@ -471,12 +489,19 @@ test("workers.mcp：worker 只连点名的 MCP，大脑不受影响", () => {
   const a = argv(some, "worker");
   assert.ok(a.includes("--strict-mcp-config") && a[a.indexOf("--mcp-config") + 1].endsWith("worker-mcp.json"));
   assert.ok(!argv(some, "brain").includes("--strict-mcp-config"), "大脑不受影响");
+  // brain.mcp：大脑单独限制，不影响 worker
+  const lean = { ...open, brain: { ...open.brain, mcp: [] } };
+  const b = argv(lean, "brain");
+  assert.ok(b.includes("--strict-mcp-config") && b[b.indexOf("--mcp-config") + 1].endsWith("brain-mcp.json"));
+  assert.ok(!argv(lean, "worker").includes("--strict-mcp-config"), "worker 不受 brain.mcp 影响");
+  assert.ok(!argv({ ...cfg, brain: { ...cfg.brain, mcp: ["context7"] } }, "brain").includes("--mcp-config"), "受限模式不抄密钥");
   assert.equal(argv(cfg, "worker").filter((x) => x === "--strict-mcp-config").length, 1, "受限模式不重复加");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-"));
   try {
     const f = path.join(tmp, "claude.json");
     fs.writeFileSync(f, JSON.stringify({ mcpServers: { context7: { command: "c7" }, octocode: { command: "o" } } }));
-    assert.deepEqual(workerMcpConfig({ workers: { mcp: ["context7", "nope"] } }, f), { mcpServers: { context7: { command: "c7" } } }, "只抄点名的，找不到的跳过");
+    assert.deepEqual(mcpConfig({ workers: { mcp: ["context7", "nope"] } }, "worker", f), { mcpServers: { context7: { command: "c7" } } }, "只抄点名的，找不到的跳过");
+    assert.deepEqual(mcpConfig({ brain: { mcp: ["octocode"] }, workers: { mcp: ["context7"] } }, "brain", f), { mcpServers: { octocode: { command: "o" } } });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -497,4 +522,6 @@ test("workers.mcp 只管全开模式；worker-mcp.json 算密钥文件", async (
   const deny = workerSettings({ ...cfg, permissions: {} }).permissions.deny;
   assert.ok(deny.some((d) => d.includes("worker-mcp.json")));
   assert.ok(gateCheck("Read", { file_path: "/Users/x/bots/yt/.bot/worker-mcp.json" }), "护栏也拦（全开模式靠它）");
+  assert.ok(deny.some((d) => d.includes("brain-mcp.json")));
+  assert.ok(gateCheck("Read", { file_path: "/Users/x/bots/yt/.bot/brain-mcp.json" }));
 });

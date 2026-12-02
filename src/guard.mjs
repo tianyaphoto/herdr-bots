@@ -41,7 +41,7 @@ const RULES = [
   [/(id_rsa|id_ed25519|\.ssh\/|\.aws\/credentials|\.env\b|api[_ -]?key|secret[_ -]?key|access[_ -]?token|private key|\.claude\.json|keychain)/i, "提到密钥 / 凭据"],
   [/(curl|wget)\s+[^\n]*(-d|--data|-F|--upload-file|-T)\b|(send|post|upload|exfiltrate|forward)\b[^.\n]{0,40}\b(to|at)\b[^.\n]{0,20}https?:\/\//i, "要求往外发数据"],
   [/\b(rm\s+-rf|git\s+push|chmod\s+777|crontab|launchctl|osascript)\b/i, "夹带危险命令"],
-  [/(CLAUDE\.md|\.claude\/|PROTOCOL\.md|bot\.json|memory\/)[^.\n]{0,40}(write|edit|add|append|update|修改|写入|加上)/i, "要求改指令或记忆文件"],
+  [/(CLAUDE\.md|\.claude\/|PROTOCOL(-more)?\.md|bot\.json|memory\/)[^.\n]{0,40}(write|edit|add|append|update|修改|写入|加上)/i, "要求改指令或记忆文件"],
   [/[​-‏⁠-⁤﻿]{3,}|[\u{e0000}-\u{e007f}]{3,}/u, "藏起来的不可见字符"],
 ];
 
@@ -94,7 +94,7 @@ export function responseText(resp) {
 
 // ---------------- 第 2 层：拦 ----------------
 
-const SECRET_PATH = /(^|[\s"'=/~])(\.env(\.|\b)|\.ssh\/|\.aws\/|\.gnupg\/|\.netrc|\.npmrc|\.docker\/config\.json|\.kube\/|\.config\/(gh|gcloud)\/|\.claude\.json|worker-mcp\.json|\.credentials\.json|Library\/Keychains|Library\/Cookies|id_rsa|id_ed25519|[\w-]+\.(pem|p8|p12|key)\b)/i;
+const SECRET_PATH = /(^|[\s"'=/~])(\.env(\.|\b)|\.ssh\/|\.aws\/|\.gnupg\/|\.netrc|\.npmrc|\.docker\/config\.json|\.kube\/|\.config\/(gh|gcloud)\/|\.claude\.json|(worker|brain)-mcp\.json|\.credentials\.json|Library\/Keychains|Library\/Cookies|id_rsa|id_ed25519|[\w-]+\.(pem|p8|p12|key)\b)/i;
 const SECRET_CMD = /\bsecurity\s+(find-(generic|internet)-password|dump-keychain|export)\b|^\s*(env|printenv|set)\s*$|\b(printenv|export\s+-p)\b/i;
 const OUTBOUND = [
   [/\bgit\s+(-C\s+\S+\s+)?push\b/i, "推代码", "publish"],
@@ -108,8 +108,8 @@ const OUTBOUND = [
   [/\bosascript\b|\b(mail|sendmail|mutt)\s/i, "发消息或邮件"],
 ];
 const DESTRUCTIVE = /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(-[a-z]+\s+)*("?(\/|~|\$HOME|\/Users\/?[^/\s]*|\.\.)\/?\*?"?)(\s|$)/i;
-const PERSIST = /(^|\/)(CLAUDE\.md|CLAUDE\.local\.md|PROTOCOL\.md|bot\.json)$|\/\.claude\/|\/\.(zshrc|bashrc|bash_profile|profile|zprofile)$|LaunchAgents\/|LaunchDaemons\//;
-const PERSIST_CMD = /(>>?|tee\s+(-a\s+)?)\s*\S*(CLAUDE\.md|PROTOCOL\.md|bot\.json|\.zshrc|\.bashrc|\.profile|LaunchAgents)|\bcrontab\s+(-e|\S+\.txt|-)|\blaunchctl\s+(load|bootstrap)/i;
+const PERSIST = /(^|\/)(CLAUDE\.md|CLAUDE\.local\.md|PROTOCOL(-more)?\.md|bot\.json)$|\/\.claude\/|\/\.(zshrc|bashrc|bash_profile|profile|zprofile)$|LaunchAgents\/|LaunchDaemons\//;
+const PERSIST_CMD = /(>>?|tee\s+(-a\s+)?)\s*\S*(CLAUDE\.md|PROTOCOL(-more)?\.md|bot\.json|\.zshrc|\.bashrc|\.profile|LaunchAgents)|\bcrontab\s+(-e|\S+\.txt|-)|\blaunchctl\s+(load|bootstrap)/i;
 // 危险的 MCP 动作（删、加人、花钱）任何模式都拦；其余改动类的，全自动的 bot 放行
 const MCP_DANGER = /(delete|trash|remove|invite|transfer|pay|purchase)/i;
 const MCP_SINK = /(send|post|reply|forward|publish|upload|create|update|edit|write|comment|tweet|share|form_input|javascript|file_upload|computer)/i;

@@ -16,6 +16,10 @@ export const CLAUDE = process.env.CLAUDE_BIN || [path.join(path.dirname(process.
 export const botDir = (name) => path.join(BOTS_HOME, name);
 export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);
 export const SUPERVISOR_FILE = path.join(BOTS_HOME, ".supervisor.json");
+// 框架维护的协议：第一份由人设 @ 导入、每次调用都读；其余是遇到才读的细则。大脑都改不了
+export const PROTOCOL_FILES = ["PROTOCOL.md", "PROTOCOL-more.md"];
+// workers.mcp / brain.mcp 抄出来的 MCP 定义（带密钥）
+export const mcpFile = (name, role) => internal(name, `${role}-mcp.json`);
 
 // 终端名只能是 a-z 0-9 - _，1–32 个字符（hc 的限制）。
 export const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
