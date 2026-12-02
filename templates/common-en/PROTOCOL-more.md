@@ -7,7 +7,7 @@
 You may be running several things at once. If all the handover lives in one file, every fresh session rereads all of it, and the more you run the more it costs and the easier it is to miss something. So keep two levels:
 
 - **`HANDOVER.md` is only the index**, about one screen (40 lines or so). One entry of two or three lines per thing: where it stands, the next step, running workers, and that the detail is in `handover/<thing>.md`. No detail, no history.
-- **Detail goes in `handover/<thing>.md`** (name the file after the project or the thing, e.g. `handover/inkpage.md`): where the request came from and the user's exact words of authority, the choices already made, how far verification got, what to do next, paths of the relevant briefs and worker handovers. Keep only what is still useful; when something is superseded, rewrite it instead of stacking "this section wins" on top. The history is in `STATE.md` and `runs/`.
+- **Detail goes in `handover/<thing>.md`** (name the file after the project or the thing, e.g. `handover/my-app.md`): where the request came from and the user's exact words of authority, the choices already made, how far verification got, what to do next, paths of the relevant briefs and worker handovers. Keep only what is still useful; when something is superseded, rewrite it instead of stacking "this section wins" on top. The history is in `STATE.md` and `runs/`.
 - **When handling an event, read only the detail file of the thing it belongs to.**
 - **When a thing is finished**: delete its index entry and put "Done (date)" on the first line of its detail file; keep it for reference.
 - Standing authority and rules that apply to everything go in `memory/`, not in the handover.
