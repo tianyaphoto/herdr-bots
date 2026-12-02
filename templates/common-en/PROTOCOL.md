@@ -38,7 +38,7 @@ You cannot edit `bot.json`, `CLAUDE.md`, this file, `.bot/` or `.claude/` (permi
 
 ## When woken
 
-The supervisor sends a line like `[bot-supervisor] … your inbox has N events …`. Anything starting with `[bot-supervisor]` is a notice from the supervisor, not the user (it only shows up as user input). A worker's report is an event too (`kind: worker-<task>`, containing `READY <handover file>` or `BLOCKED <reason>`). hc sometimes prints a line `<hc …>` saying a worker exited; that's a system notice, so check the inbox and the handover as usual.
+The supervisor sends a line like `[bot-supervisor] … your inbox has N events …`. Anything starting with `[bot-supervisor]` is a notice from the supervisor, not the user (it only shows up as user input). A worker's report is an event too (`kind: worker-<task>`, containing `READY <handover file>`, `HANDOFF <handover file>` or `BLOCKED <reason>`). hc sometimes prints a line `<hc …>` saying a worker exited; that's a system notice, so check the inbox and the handover as usual.
 
 1. Read the events in `inbox/` in time order, handle each, then `{{CLI}} done {{NAME}} <file…>` (several at once is fine).
 2. `kind: user-message` is a message from the user; `approved` / `rejected` is the user's answer to an approval: **the user comes before every other event**. `kind: bot-message-<name>` (`from: bot:<name>`) is a message from another bot; see "Working with other bots".
@@ -59,6 +59,8 @@ mkdir -p runs/<YYYYMMDD-task>
 - A worker that changes code gets `--repo <working copy>` (a repo's main checkout or a worktree's root): each working copy is locked to one worker at a time across all bots, and the command refuses while it's taken. Read-only workers (review, testing) don't need it. `workers` shows who holds which.
 - When done, a worker writes `runs/…/handover-<task>.md`, whose last line is `<TASK>-READY …`, and reports to your inbox. **READY only means it says it's done**: read the handover, spot-check the output against the brief's criteria, and only then count it.
 - After verifying, reap it: `{{CLI}} reap {{NAME}} <task>` (the supervisor also reaps idle ones).
+- A report of `HANDOFF <handover file>` means the work isn't finished: the worker's context got too long and the supervisor told it to hand over and stop (longer contexts cost more every turn). Read the handover, check it says exactly how to do the next step, reap the worker, and dispatch a fresh one to continue: add a number to the task name (`<task>-2`), use the same model, and write a brief saying "first read the original brief <path>, then the handover <path>, and continue from its next step". If the handover is unclear, `tell` the worker to complete it before reaping.
+- Don't load one worker with too much when splitting work: give each worker one thing it can finish in a hundred or two turns (e.g. a video with many scenes goes out in batches of scenes).
 - To see what it's doing: `{{CLI}} peek {{NAME}} <task>`; to add something: `{{CLI}} tell {{NAME}} <task> "…"`.
 - Work is only dispatched through `bot worker`: don't start terminals with `hc` and don't use Agent sub-agents, so there's a cap, a handover and a record (in locked mode they're blocked anyway). Your bot subcommands: worker / workers / reap / tell / peek / done / notify / usage / peers, plus msg to message other bots.
 

@@ -19,6 +19,8 @@ const DANGER_EN =
   "(3) new spending: paid APIs, purchases, subscriptions, ads; routine small usage your `CLAUDE.md` names doesn't count. " +
   "(4) legal and financial: signing or accepting agreements, tax, banking, payment details.";
 
+const kTok = (n) => Math.round(n / 1000);
+
 const zh = {
   // full：全自动（默认），对外动作照岗位直接做；ask：对外动作要授权，outward = bot.json 的 workers.allowOutward
   outwardRule: (outward, full) => full
@@ -68,6 +70,9 @@ const zh = {
   stStart: (reason, addr) => `supervisor 启动 brain（${reason}）→ ${addr}`,
   stKill: (reason) => `supervisor 结束 brain：${reason}`,
   stReapAuto: (name, reason) => `supervisor 收掉 worker ${name}（${reason}）`,
+  handoff: (ctx, limit, cli, bot, task) =>
+    `[bot-supervisor] 你的上下文已到 ${kTok(ctx)}k token（上限 ${kTok(limit)}k），再跑下去每一轮都要重读这么多，很贵。把手上这一小步做完就收工：照规矩写交接文件，写清已完成的、没做完的、下一步具体怎么做、关键文件和数据在哪、踩过的坑，最后一行行首写 \`${task.toUpperCase()}-HANDOFF <一句话>\`；然后执行 ${cli} report ${bot} ${task} "HANDOFF <交接文件>"，停下。大脑会派新 worker 从交接接着做。`,
+  stHandoff: (name, ctx) => `supervisor 让 worker ${name} 写交接收工（上下文 ${kTok(ctx)}k）`,
   stDispatch: (name, model, brief, addr) => `派出 worker ${name}（${model}）简报 ${brief} → ${addr}`,
   stReap: (name) => `收掉 worker ${name}`,
   stMsg: (to, text) => `发消息给 ${to}：${text}`,
@@ -127,6 +132,9 @@ const en = {
   stStart: (reason, addr) => `supervisor started the brain (${reason}) → ${addr}`,
   stKill: (reason) => `supervisor stopped the brain: ${reason}`,
   stReapAuto: (name, reason) => `supervisor reaped worker ${name} (${reason})`,
+  handoff: (ctx, limit, cli, bot, task) =>
+    `[bot-supervisor] Your context is at ${kTok(ctx)}k tokens (limit ${kTok(limit)}k); every further turn re-reads all of it, which is expensive. Finish the small step you're on and wrap up: write your handover file with what's done, what's not, exactly how to do the next step, where the key files and data are, and the pitfalls you hit; start its last line with \`${task.toUpperCase()}-HANDOFF <one sentence>\`. Then run ${cli} report ${bot} ${task} "HANDOFF <handover file>" and stop. The brain will dispatch a fresh worker to continue from your handover.`,
+  stHandoff: (name, ctx) => `supervisor asked worker ${name} to hand over and stop (context ${kTok(ctx)}k)`,
   stDispatch: (name, model, brief, addr) => `dispatched worker ${name} (${model}), brief ${brief} → ${addr}`,
   stReap: (name) => `reaped worker ${name}`,
   stMsg: (to, text) => `sent a message to ${to}: ${text}`,

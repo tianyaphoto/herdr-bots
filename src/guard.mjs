@@ -94,7 +94,7 @@ export function responseText(resp) {
 
 // ---------------- 第 2 层：拦 ----------------
 
-const SECRET_PATH = /(^|[\s"'=/~])(\.env(\.|\b)|\.ssh\/|\.aws\/|\.gnupg\/|\.netrc|\.npmrc|\.docker\/config\.json|\.kube\/|\.config\/(gh|gcloud)\/|\.claude\.json|\.credentials\.json|Library\/Keychains|Library\/Cookies|id_rsa|id_ed25519|[\w-]+\.(pem|p8|p12|key)\b)/i;
+const SECRET_PATH = /(^|[\s"'=/~])(\.env(\.|\b)|\.ssh\/|\.aws\/|\.gnupg\/|\.netrc|\.npmrc|\.docker\/config\.json|\.kube\/|\.config\/(gh|gcloud)\/|\.claude\.json|worker-mcp\.json|\.credentials\.json|Library\/Keychains|Library\/Cookies|id_rsa|id_ed25519|[\w-]+\.(pem|p8|p12|key)\b)/i;
 const SECRET_CMD = /\bsecurity\s+(find-(generic|internet)-password|dump-keychain|export)\b|^\s*(env|printenv|set)\s*$|\b(printenv|export\s+-p)\b/i;
 const OUTBOUND = [
   [/\bgit\s+(-C\s+\S+\s+)?push\b/i, "推代码", "publish"],

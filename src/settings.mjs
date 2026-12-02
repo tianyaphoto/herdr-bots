@@ -6,6 +6,7 @@
 import path from "node:path";
 import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome } from "./paths.mjs";
 import { guardHooks } from "./guard.mjs";
+import { readJson } from "./store.mjs";
 import { DANGER_BRIEF_EN } from "./i18n.mjs";
 
 // Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
@@ -44,6 +45,7 @@ const SECRET_READ = [
   "~/.config/gh/**",
   "~/.config/gcloud/**",
   "~/.claude.json",
+  `${fp(BOTS_HOME)}/*/.bot/worker-mcp.json`, // workers.mcp 从 ~/.claude.json 抄出来的服务器定义，带密钥
   "~/.claude/.credentials.json",
   "~/Library/Keychains/**",
   "~/Library/Cookies/**",
@@ -170,8 +172,25 @@ export function brainSettings(cfg) {
   };
 }
 
+// worker 不需要大脑的工作协议（它的规矩在派活的提示词里）：bot 的 CLAUDE.md 用 @PROTOCOL.md 导入它，
+// 不排除的话每个 worker 每一轮都要多读几千 token。
+const workerExcludes = (cfg) => ({ claudeMdExcludes: [...(cfg.settings?.claudeMdExcludes ?? []), path.join(botDir(cfg.name), "PROTOCOL.md")] });
+
+// workers.mcp（服务器名数组）：全开模式的 worker 只连这几个 MCP，[] = 一个都不连。不写 = 连用户配的全部。
+// 受限模式本来就不连 MCP（--strict-mcp-config），也不放行 mcp__ 工具，所以不管它，免得白抄一份密钥出来
+export const workerMcpOnly = (cfg) => isOpen(cfg) && Array.isArray(cfg.workers?.mcp);
+
+/** workers.mcp 点名的服务器，从用户的 ~/.claude.json 里抄出定义，写成 --mcp-config 文件的内容。找不到的名字跳过。 */
+export function workerMcpConfig(cfg, userConfig = path.join(HOME, ".claude.json")) {
+  const all = readJson(userConfig, {})?.mcpServers ?? {};
+  return { mcpServers: Object.fromEntries((cfg.workers?.mcp ?? []).filter((n) => all[n]).map((n) => [n, all[n]])) };
+}
+
 export function workerSettings(cfg) {
-  if (isOpen(cfg)) return openSettings(cfg);
+  return { ...(isOpen(cfg) ? openSettings(cfg) : closedWorkerSettings(cfg)), ...workerExcludes(cfg) };
+}
+
+function closedWorkerSettings(cfg) {
   const dir = botDir(cfg.name);
   const p = cfg.permissions ?? {};
   return {
@@ -206,6 +225,7 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
   const away = role !== "tidy" && startsAway(cfg); // 整理记忆永远在家目录里跑
   const extra = role === "tidy" ? [] : [...new Set([...(away ? [botDir(cfg.name)] : []), ...writableDirs(cfg, role)])];
   const open = role !== "tidy" && isOpen(cfg); // 整理记忆永远是受限的
+  const mcpOnly = role === "worker" && workerMcpOnly(cfg);
   return [
     // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
     // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。
@@ -223,7 +243,9 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
     internal(cfg.name, `${role}-settings.json`),
     "--permission-mode",
     open ? "bypassPermissions" : "dontAsk",
-    ...(open ? [] : ["--strict-mcp-config"]),
+    ...(open && !mcpOnly ? [] : ["--strict-mcp-config"]),
+    // --mcp-config 也是可变参数：后面紧跟的必须是选项（下面至少还有 -n），不能是提示词
+    ...(mcpOnly ? ["--mcp-config", internal(cfg.name, "worker-mcp.json")] : []),
     ...(role === "brain" && cfg.brain?.remote ? ["--remote-control", remoteName(cfg)] : []),
     ...(session?.resume ? ["--resume", session.resume] : session?.id ? ["--session-id", session.id] : []),
     ...(extra.length ? ["--add-dir", ...extra] : []),

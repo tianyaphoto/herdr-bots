@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
-import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
+import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
@@ -32,6 +32,8 @@ export const ROTATE_MIN_GROWTH = 20000; // 比会话起步时至少涨了这么�
 export const sleepMs = (cfg) => Math.max(0, Number(cfg.brain?.sleepMinutes ?? (cfg.brain?.remote ? 0 : 30)) || 0) * MIN;
 /** 上下文超过这么多 token 就换新会话（闲下来时）。 */
 export const rotateTokens = (cfg) => Number(cfg.brain?.rotateTokens) || 120000;
+/** worker 上下文超过这么多 token 就让它写交接收工，大脑派新 worker 接着做。workers.handoffTokens: 0 = 不管。 */
+export const handoffTokens = (cfg) => Math.max(0, Number(cfg.workers?.handoffTokens ?? 200000) || 0);
 
 /** "23:00-07:00" 这种安静时段，now 在不在里面（可以跨午夜）。写错或没写返回 false。 */
 export function inQuiet(spec, now) {
@@ -74,9 +76,11 @@ export function tidyDue(cfg, rt, stateMtime, now) {
 }
 
 // activityMtime：不是守护进程写的动静（outbox、inbox/done、memory/ 最新的修改时间）；守护进程自己天天往 STATE.md 追加，不能拿它判断“有没有事”
-export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0, activityMtime = stateMtime, ctx = 0, usageToday = 0 }) {
+// workerCtx：{ worker 终端名: 上下文 token }，量不到的不写
+// workerSids：{ worker 终端名: 会话 id }，“让它交接过”按会话记，同名的新 worker 重新算
+export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0, activityMtime = stateMtime, ctx = 0, workerCtx = {}, workerSids = {}, usageToday = 0 }) {
   const L = tr(cfg.lang);
-  const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, starts: [], ...structuredClone(prev) };
+  const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, handoffAsked: [], starts: [], ...structuredClone(prev) };
   const actions = [];
   const title = cfg.title || cfg.name;
 
@@ -224,8 +228,18 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       const limit = w.name === tidyName ? 0.5 * MIN : cfg.workers.reapIdleMinutes * MIN;
       if (now - rt.workerIdleSince[w.name] > limit) actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? L.reapTidy : L.reapIdle(cfg.workers.reapIdleMinutes) });
     } else delete rt.workerIdleSince[w.name];
+    // 上下文太长：每轮都要重读一遍，越跑越贵。只说一次，让它写交接收工，大脑派新 worker 接着做
+    const limit = handoffTokens(cfg);
+    const wctx = workerCtx[w.name] ?? 0;
+    const key = workerSids[w.name] ?? w.name;
+    if (limit && wctx > limit && !IDLE.has(w.status) && !rt.handoffAsked.includes(key)) {
+      rt.handoffAsked.push(key);
+      actions.push({ type: "handoff", worker: w, ctx: wctx, limit });
+    }
   }
   for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
+  const liveKeys = new Set(workers.map((w) => workerSids[w.name] ?? w.name));
+  rt.handoffAsked = rt.handoffAsked.filter((k) => liveKeys.has(k));
 
   // ---- 会话太长或跑太久：闲下来时换新会话；闲久了就睡（状态都在文件里，换了、睡了都不丢）----
   if (IDLE.has(status)) rt.brainIdleSince ??= now;
@@ -243,7 +257,9 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   const busyWorkers = workers.some((w) => w.state !== "finished" && !IDLE.has(w.status));
   const calm = IDLE.has(status) && !waking && age > BOOT_GRACE_MS && idleFor >= ROTATE_IDLE_MS;
   const sMs = sleepMs(cfg);
-  if (calm && !inbox.length && !busyWorkers && (sessionAge > rotateMs || tooBig)) {
+  // 太长就换，不等 worker：worker 不随大脑结束，回报进收件箱，新会话按「启动时」接上。
+  // 只是跑久了（不长）才等 worker 都停下，没必要打断。
+  if (calm && !inbox.length && (tooBig || (!busyWorkers && sessionAge > rotateMs))) {
     const why = tooBig ? L.killTooBig(Math.round(ctx / 1000)) : L.killRotate(Math.round(sessionAge / 3600000));
     if (sMs > 0 || quiet) {
       // 会睡的 bot（或安静时段）：直接睡，下次有事开新会话（不接这个太长的会话）
@@ -428,6 +444,12 @@ export function apply(cfg, rt, actions, { brain } = {}) {
         case "tidy":
           startTidy(cfg);
           break;
+        case "handoff": {
+          hc.send(a.worker.address, L.handoff(a.ctx, a.limit, CLI, name, taskOf(name, a.worker.name)));
+          store.appendState(name, L.stHandoff(a.worker.name, a.ctx));
+          store.log(name, `handoff ${a.worker.name}: ctx ${a.ctx}`);
+          break;
+        }
         case "reap": {
           // 动手前再确认一次标签：只收自己 bot 的 worker
           const info = a.worker.state === "finished" ? a.worker : hc.get(a.worker.address);
@@ -566,7 +588,14 @@ export function tickBot(name, terminals, now = Date.now()) {
     stateMtime = fs.statSync(path.join(botDir(name), "STATE.md")).mtimeMs;
   } catch {}
   const activityMtime = lastActivity(name);
-  const ctx = prev.sessionId ? usage.contextTokens(usage.transcriptOf(prev.sessionId, usage.PROJECTS, [...usage.projectDirs(name), ...new Set(usage.notedSessions(name).map((s) => s.dir))])) : 0;
+  const dirs = [...usage.projectDirs(name), ...new Set(usage.notedSessions(name).map((s) => s.dir))];
+  const ctxOf = (sid) => (sid ? usage.contextTokens(usage.transcriptOf(sid, usage.PROJECTS, dirs)) : 0);
+  const ctx = ctxOf(prev.sessionId);
+  // 只量可能要交接的 worker（在干活、还没让它交接过）：每量一个要读 512KB 记录尾巴
+  const asked = prev.handoffAsked ?? [];
+  const workerSids = handoffTokens(cfg) && workers.length ? usage.workerSessions(name) : {};
+  const candidates = workers.filter((w) => w.state === "live" && !IDLE.has(w.status) && workerSids[w.name] && !asked.includes(workerSids[w.name]));
+  const workerCtx = Object.fromEntries(candidates.map((w) => [w.name, ctxOf(workerSids[w.name])]));
   let spend = null;
   try {
     const ledger = usage.scan(name, { now });
@@ -576,7 +605,7 @@ export function tickBot(name, terminals, now = Date.now()) {
   } catch (e) {
     store.log(name, `usage scan failed: ${e.message}`);
   }
-  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, usageToday: spend?.todayUsd ?? 0 });
+  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, workerCtx, workerSids, usageToday: spend?.todayUsd ?? 0 });
   apply(cfg, rt, actions, { brain });
   if (brain && !brain.status && isOpen(cfg)) {
     try {

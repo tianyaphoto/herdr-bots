@@ -24,5 +24,6 @@ export const BOT_RE = /^[a-z][a-z0-9]{0,19}$/;
 export const isWorkerOf = (bot, name) => Boolean(name?.startsWith(`${bot}-`)) && !name.startsWith("bot-");
 export const brainName = (bot) => `bot-${bot}`;
 export const workerName = (bot, task) => `${bot}-${task}`;
+export const taskOf = (bot, worker) => worker.slice(bot.length + 1);
 
 export const expandHome = (p) => (p.startsWith("~/") ? path.join(HOME, p.slice(2)) : p);

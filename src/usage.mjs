@@ -42,14 +42,20 @@ export function projectDirs(name, root = PROJECTS) {
 
 const sessionsFile = (name) => internal(name, "sessions.tsv");
 
-/** 登记一个不在家目录启动的会话（一行：会话 id、制表符、启动目录），记账时靠它从别人的会话里认出自己的。 */
-export function noteSession(name, id, cwd) {
-  if (cwd === botDir(name)) return; // 家目录里的会话按目录就认得出，不用登记
+/**
+ * 登记一个会话（一行：会话 id、启动目录，worker 再加一列终端名）。
+ * 不在家目录启动的：记账时靠它从别人的会话里认出自己的。worker 的：守护进程靠它量 worker 的上下文。
+ */
+export function noteSession(name, id, cwd, worker = null) {
+  if (cwd === botDir(name) && !worker) return; // 家目录里的大脑会话按目录就认得出，不用登记
   fs.mkdirSync(path.dirname(sessionsFile(name)), { recursive: true });
-  fs.appendFileSync(sessionsFile(name), `${id}\t${cwd}\n`);
+  fs.appendFileSync(sessionsFile(name), `${id}\t${cwd}${worker ? `\t${worker}` : ""}\n`);
 }
 
-/** 登记过的会话：[{ dir: 记录目录, id: 会话 id }]。 */
+/** { worker 终端名: 会话 id }。同名 worker 派过多次的，后登记的算数。 */
+export const workerSessions = (name) => Object.fromEntries(notedSessions(name).filter((s) => s.worker).map((s) => [s.worker, s.id]));
+
+/** 登记过的会话：[{ dir: 记录目录, id: 会话 id, worker?: worker 终端名 }]。 */
 export function notedSessions(name, root = PROJECTS) {
   let text = "";
   try {
@@ -59,7 +65,7 @@ export function notedSessions(name, root = PROJECTS) {
     .split("\n")
     .map((line) => line.split("\t"))
     .filter(([id, cwd]) => id && cwd)
-    .map(([id, cwd]) => ({ dir: path.join(root, encodeDir(cwd)), id }));
+    .map(([id, cwd, worker]) => ({ dir: path.join(root, encodeDir(cwd)), id, ...(worker && { worker }) }));
 }
 
 // 子代理的记录在 <会话目录>/subagents/*.jsonl

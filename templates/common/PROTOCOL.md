@@ -38,7 +38,7 @@
 
 ## 被叫醒时
 
-守护进程会发一句 `[bot-supervisor] inbox/ 有 N 个待处理事件…`。以 `[bot-supervisor]` 开头的都是守护进程的通知，不是用户的话（只是显示成用户输入）。worker 做完的回报也是一个事件（`kind: worker-<任务名>`，内容是 `READY <交接文件>` 或 `BLOCKED <原因>`）。hc 偶尔也会直接打一行 `<hc …>` 说某个 worker 退出了，那是系统通知，照样去 inbox 和交接文件里核实。
+守护进程会发一句 `[bot-supervisor] inbox/ 有 N 个待处理事件…`。以 `[bot-supervisor]` 开头的都是守护进程的通知，不是用户的话（只是显示成用户输入）。worker 做完的回报也是一个事件（`kind: worker-<任务名>`，内容是 `READY <交接文件>`、`HANDOFF <交接文件>` 或 `BLOCKED <原因>`）。hc 偶尔也会直接打一行 `<hc …>` 说某个 worker 退出了，那是系统通知，照样去 inbox 和交接文件里核实。
 
 1. 按时间顺序读 `inbox/` 里的事件，逐个处理，处理完 `{{CLI}} done {{NAME}} <文件名…>`（可以一次给多个）。
 2. `kind: user-message` 是用户留言，`approved` / `rejected` 是用户对待批的答复：**用户的话优先于其他事件**。`kind: bot-message-<名字>`（`from: bot:<名字>`）是别的 bot 发来的消息，见「和别的 bot 协作」。
@@ -59,6 +59,8 @@ mkdir -p runs/<YYYYMMDD-任务>
 - 要改代码的 worker 加 `--repo <工作副本>`（仓库主目录或某个 worktree 的根目录）：一个工作副本同一时间只锁给一个 worker（所有 bot 一起算），被占着命令会拒绝。只读代码的（审核、测试）不用加。`workers` 会列出谁锁着哪个。
 - worker 做完会写 `runs/…/handover-<任务名>.md`，最后一行是 `<任务名大写>-READY …`，再往你的 inbox 发一条回报。**收到 READY 只说明它说做完了**：读交接、抽查产出，对照简报的验收标准，合格才算数。
 - 验收完收掉它：`{{CLI}} reap {{NAME}} <任务名>`（闲置太久守护进程也会收）。
+- 回报是 `HANDOFF <交接文件>`：活没做完，是 worker 上下文太长、守护进程让它交接收工（越长每轮越贵）。读交接，确认写清了“下一步怎么做”，收掉它，再派一个新 worker 接着做：任务名加序号（`<任务名>-2`），模型同上一个，简报写“先读原简报 <路径>，再读交接 <路径>，从交接的下一步接着做”。交接写得不清楚就先 `tell` 它补全，再收。
+- 拆活时就别让一个 worker 揽太多：一个 worker 做一件能在一两百轮内做完的事（例如场景多的片子按场景分批派）。
 - 要看它在干嘛：`{{CLI}} peek {{NAME}} <任务名>`；给它补一句：`{{CLI}} tell {{NAME}} <任务名> "…"`。
 - 活只能通过 `bot worker` 派：不要用 `hc` 起终端，也不要用 Agent 子代理，这样才有上限、有交接、有记录（受限模式下它们本来就被权限拦着）。你能用的 bot 子命令：worker / workers / reap / tell / peek / done / notify / usage / peers，以及给别的 bot 发消息的 msg。
 

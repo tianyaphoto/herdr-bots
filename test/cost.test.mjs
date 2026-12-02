@@ -244,11 +244,12 @@ test("用量账本：从别的目录启动的 bot 只算登记过的会话，那
   const day = usage.lastDays(1, t)[0];
   assert.equal(usage.scan("eng", { now: t }).days[day], undefined, "没登记就什么都不算");
   usage.noteSession("eng", "brain1", work);
-  usage.noteSession("eng", "worker1", work);
+  usage.noteSession("eng", "worker1", work, "eng-fix");
   const L = usage.scan("eng", { now: t });
   assert.deepEqual([L.days[day].opus.calls, L.days[day].sonnet.calls, L.days[day].haiku.calls], [1, 1, 1]);
   assert.equal(Object.keys(L.files).length, 3);
   assert.equal(usage.transcriptOf("brain1"), path.join(dir, "brain1.jsonl"), "找上下文长度用的记录也找得到");
+  assert.deepEqual(usage.workerSessions("eng"), { "eng-fix": "worker1" }, "worker 的会话按终端名查得到");
 });
 
 test("安静时段：不休眠的 bot（sleepMinutes 0 / remote）闲下来也去睡；在干活的不打断", () => {

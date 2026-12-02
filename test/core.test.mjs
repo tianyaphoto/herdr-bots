@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
 import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
-import { brainSettings, workerSettings, claudeArgv } from "../src/settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, workerMcpConfig } from "../src/settings.mjs";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 
 const at = (s) => new Date(s).getTime();
 const MIN = 60000;
@@ -415,4 +417,84 @@ test("cwd：从别的目录启动时，家目录用 --add-dir 加进来并让它
   const cwdCheck = (dir) => botChecks({ name: "yt", cfg: { ...cfg, cwd: dir } }).find((x) => x["key"] === "yt:cwd");
   assert.equal(cwdCheck("/no/such/dir-xyz")?.level, "fail");
   assert.equal(cwdCheck(os.tmpdir()), undefined);
+});
+
+// ---- 省缓存读取（2026-12-02）----
+
+const handoffs = (r) => r.actions.filter((a) => a.type === "handoff").map((a) => a.worker.name);
+const busyBrain = { address: "t9", status: "working" };
+const hWorkers = [
+  { name: "yt-big", address: "t10", status: "working", state: "live" },
+  { name: "yt-small", address: "t11", status: "working", state: "live" },
+  { name: "yt-done", address: "t12", status: "idle", state: "live" },
+];
+const hCtx = { "yt-big": 250000, "yt-small": 90000, "yt-done": 300000 };
+
+test("worker 上下文超过上限且在干活：让它交接，只说一次；同名新 worker 重新算", () => {
+  const r = decide({ cfg, rt: { brainStartedMs: now - 10 * MIN }, brain: busyBrain, workers: hWorkers, workerCtx: hCtx, now });
+  assert.deepEqual(handoffs(r), ["yt-big"], "闲着的、没超的不管");
+  assert.equal(r.actions.find((a) => a.type === "handoff").limit, 200000);
+  assert.deepEqual(handoffs(decide({ cfg, rt: r.rt, brain: busyBrain, workers: hWorkers, workerCtx: hCtx, now: now + MIN })), []);
+  assert.deepEqual(decide({ cfg, rt: r.rt, brain: busyBrain, workers: [], now: now + 2 * MIN }).rt.handoffAsked, []);
+});
+
+test("workers.handoffTokens 调上限，0 = 关", () => {
+  const rt = { brainStartedMs: now - 10 * MIN };
+  const withLimit = (n) => ({ ...cfg, workers: { ...cfg.workers, handoffTokens: n } });
+  assert.deepEqual(handoffs(decide({ cfg: withLimit(0), rt, brain: busyBrain, workers: hWorkers, workerCtx: hCtx, now })), []);
+  assert.deepEqual(handoffs(decide({ cfg: withLimit(80000), rt, brain: busyBrain, workers: hWorkers, workerCtx: hCtx, now })), ["yt-big", "yt-small"]);
+});
+
+test("大脑上下文太长：worker 在忙也换新会话；只是跑久了才等 worker", () => {
+  const sid = "s1";
+  const rt = { brainStartedMs: now - 2 * 3600000, sessionStartedMs: now - 2 * 3600000, brainIdleSince: now - 6 * MIN, sessionId: sid, baseCtxFor: sid, baseCtx: 60000 };
+  const busy = [{ name: "yt-a", status: "working", state: "live" }];
+  assert.deepEqual(types(decide({ cfg, rt, brain: { address: "t9", status: "idle" }, workers: busy, ctx: 300000, now })), ["kill-brain"]);
+  const old = { ...rt, sessionStartedMs: now - 25 * 3600000 };
+  assert.deepEqual(types(decide({ cfg, rt: old, brain: { address: "t9", status: "idle" }, workers: busy, ctx: 70000, now })), []);
+});
+
+test("worker 设置排除大脑协议，大脑不排除；保留 bot 自己写的排除项", () => {
+  const open = { ...cfg, permissions: { mode: "open" } };
+  for (const c of [open, cfg]) {
+    assert.ok(workerSettings(c).claudeMdExcludes.some((p) => p.endsWith(path.join("yt", "PROTOCOL.md"))));
+    assert.equal(brainSettings(c).claudeMdExcludes, undefined);
+  }
+  assert.ok(workerSettings({ ...open, settings: { claudeMdExcludes: ["/x"] } }).claudeMdExcludes.includes("/x"));
+});
+
+test("workers.mcp：worker 只连点名的 MCP，大脑不受影响", () => {
+  const open = { ...cfg, permissions: { mode: "open" } };
+  const argv = (c, role) => claudeArgv(c, role, { model: "sonnet", title: "t", prompt: "p" });
+  assert.ok(!argv(open, "worker").includes("--strict-mcp-config"), "不写 mcp：照常");
+  const some = { ...open, workers: { ...open.workers, mcp: [] } };
+  const a = argv(some, "worker");
+  assert.ok(a.includes("--strict-mcp-config") && a[a.indexOf("--mcp-config") + 1].endsWith("worker-mcp.json"));
+  assert.ok(!argv(some, "brain").includes("--strict-mcp-config"), "大脑不受影响");
+  assert.equal(argv(cfg, "worker").filter((x) => x === "--strict-mcp-config").length, 1, "受限模式不重复加");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-"));
+  try {
+    const f = path.join(tmp, "claude.json");
+    fs.writeFileSync(f, JSON.stringify({ mcpServers: { context7: { command: "c7" }, octocode: { command: "o" } } }));
+    assert.deepEqual(workerMcpConfig({ workers: { mcp: ["context7", "nope"] } }, f), { mcpServers: { context7: { command: "c7" } } }, "只抄点名的，找不到的跳过");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("同名 worker 在两轮之间被重新派出（会话换了）：照样会被要求交接", () => {
+  const w = [{ name: "yt-big", address: "t10", status: "working", state: "live" }];
+  const r = decide({ cfg, rt: { brainStartedMs: now - 10 * MIN }, brain: busyBrain, workers: w, workerCtx: { "yt-big": 250000 }, workerSids: { "yt-big": "s-old" }, now });
+  assert.deepEqual(handoffs(r), ["yt-big"]);
+  const r2 = decide({ cfg, rt: r.rt, brain: busyBrain, workers: w, workerCtx: { "yt-big": 250000 }, workerSids: { "yt-big": "s-new" }, now: now + MIN });
+  assert.deepEqual(handoffs(r2), ["yt-big"]);
+});
+
+test("workers.mcp 只管全开模式；worker-mcp.json 算密钥文件", async () => {
+  const { gateCheck } = await import("../src/guard.mjs");
+  const argv = (c) => claudeArgv(c, "worker", { model: "sonnet", title: "t", prompt: "p" });
+  assert.ok(!argv({ ...cfg, workers: { ...cfg.workers, mcp: ["context7"] } }).includes("--mcp-config"), "受限模式不抄密钥");
+  const deny = workerSettings({ ...cfg, permissions: {} }).permissions.deny;
+  assert.ok(deny.some((d) => d.includes("worker-mcp.json")));
+  assert.ok(gateCheck("Read", { file_path: "/Users/x/bots/yt/.bot/worker-mcp.json" }), "护栏也拦（全开模式靠它）");
 });
