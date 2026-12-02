@@ -9,7 +9,7 @@ import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf,
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, writeMcpConfig, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
-import { startTidy } from "./memory.mjs";
+import { startTidy, TIDY_TASK } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
 
@@ -632,10 +632,14 @@ export function tickBot(name, terminals, now = Date.now()) {
   }
   const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, workerCtx, workerSids, usageToday: spend?.todayUsd ?? 0 });
   apply(cfg, rt, actions, { brain });
-  if (brain && !brain.status && isOpen(cfg)) {
-    try {
-      answerFirstRunDialogs(cfg, brain.address);
-    } catch {}
+  // 记忆整理会话也在 bot 家目录里起，同样会被首次运行的框拦住：没人点就一直挂着，夜里的整理也不会再起
+  if (isOpen(cfg)) {
+    for (const t of [brain, workers.find((w) => w.state === "live" && w.name === `${name}-${TIDY_TASK}`)]) {
+      if (!t || t.status) continue;
+      try {
+        answerFirstRunDialogs(cfg, t.address);
+      } catch {}
+    }
   }
   // 新起的 brain 这一轮还不在 terminals 里：给界面一个占位
   const shownBrain = brain ?? (rt.brainAddress && actions.some((a) => a.type === "start") ? { address: rt.brainAddress, status: "starting" } : null);
