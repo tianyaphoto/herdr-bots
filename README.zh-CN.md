@@ -117,6 +117,7 @@ bot stop digest                               # 停用（连 worker 一起结束
                "sleepMinutes": 30, "remote": false },
   // model：opus / sonnet / haiku 或完整模型 id；effort：low / medium / high / xhigh / max，不写用 Claude Code 默认
   // rotateHours / rotateTokens：会话跑满多少小时、或上下文超过多少 token，闲着时换新会话
+  // rotateHardTokens：可选；超过它，收件箱有事也换新会话（默认 rotateTokens 的 1.5 倍，0 = 不强制）
   // sleepMinutes：闲多久就休眠（默认 30；remote 的 bot 默认 0 = 不睡）；quietHours：可选，比如 "23:00-07:00"，这段时间不叫醒（默认不设 = 全天都工作）
   // remote：见「在手机上看 bot」。休眠和省钱见「休眠和控制成本」
   "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "handoffTokens": 200000, "mcp": ["context7"] },
@@ -219,7 +220,8 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 
 钱主要花在**上下文长度 × 调用次数**上：大脑每调用一次模型，都要把整段会话重新读一遍（缓存命中也按 1 折算）。会话越长，每做一件事越贵。闲着本身不花钱。
 
-- **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token；Claude Code 全开模式光起步就有 5–6 万），大脑闲下来 5 分钟后换新会话。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。超过上下文上限时，有 worker 在跑也换（worker 不随大脑结束）；只是跑满时间才等 worker 停下。
+- **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token；Claude Code 全开模式光起步就有 5–6 万），大脑闲下来 5 分钟后换新会话。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。超过上下文上限时，有 worker 在跑也换（worker 不随大脑结束）；只是跑满时间才等 worker 停下。忙的大脑可能一直等不到“闲 5 分钟且收件箱空”，所以还有一条强制线：超过 `brain.rotateHardTokens`（默认 `rotateTokens` 的 1.5 倍；0 = 不强制），做完一轮闲下来 1 分钟就换，收件箱有事也换，事件留给新会话。
+- **交接不随项目数变大**：`HANDOVER.md` 只是一屏的总表（手上每件事一条），细节在 `handover/<事>.md`，来了那件事的事件才读。换新会话不用把所有项目重读一遍。
 - **worker 太长就交接**：worker 上下文超过 `workers.handoffTokens`（默认 20 万），守护进程让它写交接、回报 `HANDOFF`，大脑派新 worker 从交接接着做。worker 不读大脑的 PROTOCOL.md（起步少几千 token）；`workers.mcp` 能再去掉用不到的 MCP。
 - **休眠**：大脑闲了 `brain.sleepMinutes`（默认 30 分钟）就关掉进程。有新事件时再叫醒：会话还短就用 `claude --resume` 接着原来的会话（刚才聊到哪都还在），太长或跑满 `rotateHours` 就开新会话。worker 不随大脑休眠，回报照样叫醒它。手机可见（`remote: true`）的 bot 默认不睡，因为睡着时手机上找不到它；要睡就显式写 `sleepMinutes`。
 - **安静时段** `brain.quietHours`：比如 `"00:00-07:00"`。这段时间大脑一闲下来就去睡（`sleepMinutes: 0` 或 `remote` 的也睡），到点的日程、worker 回报都先压在收件箱，也不弹任何通知（`bot notify`、守护进程的提醒和体检都压着，报告照样写进 `outbox/`）。在跑的 worker 会把手上的活干完。你的留言、反馈、批复照样叫醒。

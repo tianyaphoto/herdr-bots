@@ -26,12 +26,15 @@ export const RETRO_ID = "retro";
 // 这些事件是用户本人的话：安静时段、超预算时也照样叫醒
 // 锚定整个文件名：worker 任务名、bot 名也可能叫 feedback，不能被当成用户的话
 const URGENT = /^\d{8}-\d{4}-(user-message|approved|rejected|feedback)(-\d+)?\.md$/;
+export const ROTATE_HARD_IDLE_MS = MIN; // 超过强制线：这一轮做完闲下来这么久就换，不等 5 分钟、不等收件箱清空
 export const ROTATE_MIN_GROWTH = 20000; // 比会话起步时至少涨了这么多才按大小换，门槛设太低也不会换个不停
 
 /** 闲多久就睡（毫秒）。0 = 不睡。手机可见（remote）的 bot 默认不睡：睡着时手机上找不到它。 */
 export const sleepMs = (cfg) => Math.max(0, Number(cfg.brain?.sleepMinutes ?? (cfg.brain?.remote ? 0 : 30)) || 0) * MIN;
 /** 上下文超过这么多 token 就换新会话（闲下来时）。 */
 export const rotateTokens = (cfg) => Number(cfg.brain?.rotateTokens) || 120000;
+/** 强制线：上下文超过这么多 token，收件箱有事也换（事件留给新会话）。忙的 bot 等不到“闲 5 分钟且收件箱空”。默认 rotateTokens 的 1.5 倍；0 = 不强制。 */
+export const rotateHardTokens = (cfg) => Math.max(0, Number(cfg.brain?.rotateHardTokens ?? Math.round(rotateTokens(cfg) * 1.5)) || 0);
 /** worker 上下文超过这么多 token 就让它写交接收工，大脑派新 worker 接着做。workers.handoffTokens: 0 = 不管。 */
 export const handoffTokens = (cfg) => Math.max(0, Number(cfg.workers?.handoffTokens ?? 200000) || 0);
 
@@ -194,9 +197,20 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   }
   for (const [k, at] of Object.entries(rt.notified)) if (now - at > 7 * 24 * 60 * MIN) delete rt.notified[k];
 
+  // 记下这个会话第一次量到的上下文当起点；比起点涨够了才算“太长”
+  if (rt.sessionId && ctx && rt.baseCtxFor !== rt.sessionId) {
+    rt.baseCtx = ctx;
+    rt.baseCtxFor = rt.sessionId;
+  }
+  const grown = ctx - (rt.baseCtxFor === rt.sessionId ? rt.baseCtx ?? 0 : 0) >= ROTATE_MIN_GROWTH;
+  const tooBig = ctx > rotateTokens(cfg) && grown;
+  const hard = rotateHardTokens(cfg);
+  // 超过强制线：不再往这个会话里塞新事件，等它这一轮做完就换，事件留给新会话
+  const overHard = hard > 0 && ctx > hard && grown;
+
   // ---- 有新事件、brain 闲着：叫醒 ----
   const fresh = inbox.filter((f) => !rt.announced.includes(f));
-  if (inbox.length && !held && IDLE.has(status) && age > BOOT_GRACE_MS && (fresh.length || now - (rt.lastWakeMs ?? 0) > WAKE_REMIND_MS)) {
+  if (inbox.length && !held && !overHard && IDLE.has(status) && age > BOOT_GRACE_MS && (fresh.length || now - (rt.lastWakeMs ?? 0) > WAKE_REMIND_MS)) {
     actions.push({ type: "wake", files: inbox, fresh, prev: { announced: rt.announced, lastWakeMs: rt.lastWakeMs } });
     rt.announced = [...inbox];
     rt.lastWakeMs = now;
@@ -248,20 +262,17 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
   const waking = actions.some((a) => a.type === "wake");
   const sessionAge = now - (rt.sessionStartedMs ?? rt.brainStartedMs);
   const rotateMs = (cfg.brain.rotateHours ?? 24) * 60 * MIN;
-  // 记下这个会话第一次量到的上下文当起点；比起点涨够了才算“太长”
-  if (rt.sessionId && ctx && rt.baseCtxFor !== rt.sessionId) {
-    rt.baseCtx = ctx;
-    rt.baseCtxFor = rt.sessionId;
-  }
-  const tooBig = ctx > rotateTokens(cfg) && ctx - (rt.baseCtxFor === rt.sessionId ? rt.baseCtx ?? 0 : 0) >= ROTATE_MIN_GROWTH;
   const busyWorkers = workers.some((w) => w.state !== "finished" && !IDLE.has(w.status));
-  const calm = IDLE.has(status) && !waking && age > BOOT_GRACE_MS && idleFor >= ROTATE_IDLE_MS;
+  const settled = (ms) => IDLE.has(status) && !waking && age > BOOT_GRACE_MS && idleFor >= ms;
+  const calm = settled(ROTATE_IDLE_MS);
+  const canSleep = !inbox.length || held;
   const sMs = sleepMs(cfg);
   // 太长就换，不等 worker：worker 不随大脑结束，回报进收件箱，新会话按「启动时」接上。
   // 只是跑久了（不长）才等 worker 都停下，没必要打断。
-  if (calm && !inbox.length && (tooBig || (!busyWorkers && sessionAge > rotateMs))) {
-    const why = tooBig ? L.killTooBig(Math.round(ctx / 1000)) : L.killRotate(Math.round(sessionAge / 3600000));
-    if (sMs > 0 || quiet) {
+  const force = overHard && settled(ROTATE_HARD_IDLE_MS);
+  if (force || (calm && !inbox.length && (tooBig || (!busyWorkers && sessionAge > rotateMs)))) {
+    const why = tooBig || force ? L.killTooBig(Math.round(ctx / 1000)) : L.killRotate(Math.round(sessionAge / 3600000));
+    if ((sMs > 0 || quiet) && canSleep) {
       // 会睡的 bot（或安静时段）：直接睡，下次有事开新会话（不接这个太长的会话）
       rt.asleep = true;
       rt.sessionId = null;
@@ -270,7 +281,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       rt.rotating = true;
       actions.push({ type: "kill-brain", reason: why });
     }
-  } else if (calm && (!inbox.length || held) && (quiet || (sMs > 0 && idleFor >= sMs))) {
+  } else if (calm && canSleep && (quiet || (sMs > 0 && idleFor >= sMs))) {
     // 闲够了就睡；安静时段闲下来就睡，不管 sleepMinutes / remote（在跑的 worker 不受影响，回报压到时段结束）
     rt.asleep = true; // 留着 sessionId：醒来时会话还短就接着用
     actions.push({ type: "sleep", reason: quiet ? L.sleepQuiet(cfg.brain.quietHours) : L.sleepIdle(Math.round(idleFor / MIN)) });

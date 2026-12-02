@@ -9,7 +9,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bots-cost-"));
 process.env.BOTS_HOME = path.join(tmp, "bots");
 process.env.CLAUDE_PROJECTS_DIR = path.join(tmp, "projects");
 
-const { decide, inQuiet, canResume, sleepMs, ROTATE_IDLE_MS, RETRO_ID } = await import("../src/supervisor.mjs");
+const { decide, inQuiet, canResume, sleepMs, ROTATE_IDLE_MS, ROTATE_HARD_IDLE_MS, RETRO_ID } = await import("../src/supervisor.mjs");
 const usage = await import("../src/usage.mjs");
 const { claudeArgv } = await import("../src/settings.mjs");
 
@@ -161,6 +161,48 @@ test("审查修正：门槛设得比新会话起步还低，也要比起步涨�
   assert.equal(r1.rt.baseCtx, 62000);
   assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 75000 })), []);
   assert.deepEqual(types(decide({ cfg, rt: r1.rt, brain: idle, now: now + MIN, ctx: 83000 })), ["kill-brain"]);
+});
+
+test("强制线：上下文超过 rotateTokens 的 1.5 倍，收件箱有事也换，不再往旧会话里叫醒", () => {
+  const cfg = { ...base, brain: { ...base.brain, sleepMinutes: 0 } };
+  const inbox = ["20261130-1150-worker-a.md"];
+  const seed = { baseCtx: 60000, baseCtxFor: "s1" };
+  // 没到强制线（12 万 < 16 万 < 18 万）：照旧叫醒，不换
+  assert.deepEqual(types(decide({ cfg, rt: awake({ ...seed, brainIdleSince: now - 2 * MIN }), brain: idle, inbox, now, ctx: 160000 })), ["wake"]);
+  // 过了强制线、刚闲下来：先不叫醒也不换，等它闲满 1 分钟
+  const r0 = decide({ cfg, rt: awake(seed), brain: idle, inbox, now, ctx: 185000 });
+  assert.deepEqual(types(r0), []);
+  assert.deepEqual(r0.rt.announced, [], "事件没通知过，留给新会话");
+  // 闲满 1 分钟：换新会话，事件还在收件箱
+  const r1 = decide({ cfg, rt: r0.rt, brain: idle, inbox, now: now + ROTATE_HARD_IDLE_MS, ctx: 185000 });
+  assert.deepEqual(types(r1), ["kill-brain"]);
+  assert.equal(r1.rt.rotating, true);
+  assert.match(r1.actions[0].reason, /185k/);
+  // 下一轮大脑不在了：开新会话，按“定期换新会话”接上
+  const r2 = decide({ cfg, rt: r1.rt, brain: null, inbox, now: now + 2 * MIN, ctx: 0 });
+  assert.deepEqual(types(r2), ["start"]);
+  assert.deepEqual(r2.rt.announced, inbox);
+  // 还在干活（没闲下来）不打断
+  assert.deepEqual(types(decide({ cfg, rt: awake(seed), brain: { address: "t9", status: "working" }, inbox, now, ctx: 185000 })), []);
+  // 强制线可调、可关（关了就回到老规矩：照旧叫醒）
+  const rtIdle = awake({ ...seed, brainIdleSince: now - 2 * MIN });
+  assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateHardTokens: 150000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 160000 })), ["kill-brain"]);
+  assert.deepEqual(types(decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateHardTokens: 0 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 185000 })), ["wake"]);
+  // 强制线设得比普通线还低：原因照样写上下文太长
+  const low = decide({ cfg: { ...cfg, brain: { ...cfg.brain, rotateTokens: 200000, rotateHardTokens: 100000 } }, rt: rtIdle, brain: idle, inbox, now, ctx: 110000 });
+  assert.match(low.actions[0].reason, /110k/);
+});
+
+test("强制线：会睡的 bot 收件箱空就睡并丢掉会话，有事就直接换；安静时段压着的事件不触发新会话", () => {
+  const seed = { baseCtx: 60000, baseCtxFor: "s1", brainIdleSince: now - 2 * MIN };
+  const r = decide({ cfg: base, rt: awake(seed), brain: idle, now, ctx: 185000 });
+  assert.deepEqual(types(r), ["sleep"]);
+  assert.equal(r.rt.sessionId, null);
+  assert.deepEqual(types(decide({ cfg: base, rt: awake(seed), brain: idle, inbox: ["20261130-1150-worker-a.md"], now, ctx: 185000 })), ["kill-brain"]);
+  const quietCfg = { ...base, brain: { ...base.brain, sleepMinutes: 0, quietHours: "11:00-13:00" } };
+  const rq = decide({ cfg: quietCfg, rt: awake(seed), brain: idle, inbox: ["20261130-1150-worker-a.md"], now, ctx: 185000 });
+  assert.deepEqual(types(rq), ["sleep"]);
+  assert.equal(rq.rt.sessionId, null);
 });
 
 test("审查修正：复盘看的是 outbox / inbox/done 的动静，不看守护进程写的 STATE.md", () => {
