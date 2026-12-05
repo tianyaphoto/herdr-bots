@@ -99,7 +99,11 @@ export function runDoctor({ fromSupervisor = false } = {}) {
   out.push(major >= 22 ? ok("node", `Node.js ${process.versions.node}`) : bad("node", `Node.js ${process.versions.node} 太旧`, "装 Node.js 22 以上"));
   try {
     const v = execFileSync(CLAUDE, ["--version"], { encoding: "utf8", timeout: 20000 }).trim();
-    out.push(ok("claude", `Claude Code ${v}（${CLAUDE}）`));
+    out.push(
+      path.isAbsolute(CLAUDE)
+        ? ok("claude", `Claude Code ${v}（${CLAUDE}）`)
+        : warn("claude", `Claude Code ${v} 是按 PATH 找到的，不是固定路径：PATH 里排前面的可能是不向 hc 报状态的旧版，worker 闲了会收不掉`, "设 CLAUDE_BIN 指到你在用的 claude（which -a claude 看有几个）"),
+    );
   } catch {
     out.push(bad("claude", `找不到 Claude Code：${CLAUDE}`, "装 Claude Code，或设 CLAUDE_BIN 指到它"));
   }

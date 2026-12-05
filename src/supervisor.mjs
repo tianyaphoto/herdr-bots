@@ -46,6 +46,8 @@ const sessionBase = (rt) => (rt.sessionId && rt.baseCtxFor === rt.sessionId ? rt
 /** 实际换会话的线：超过 limit，而且比起步涨了至少 growth。状态栏显示的也是这条。 */
 export const rotateLine = (cfg, rt, limit = rotateTokens(cfg), growth = rotateGrowthTokens(cfg)) => Math.max(limit, sessionBase(rt) + growth);
 export const tooLong = (cfg, rt, ctx, limit, growth) => ctx > rotateLine(cfg, rt, limit, growth);
+/** 状态一直为空的 worker 安静多少小时就收（会话不向 hc 报状态时的兜底）。workers.reapSilentHours: 0 = 不收。 */
+export const reapSilentHours = (cfg) => Math.max(0, Number(cfg.workers?.reapSilentHours ?? 3) || 0);
 /** worker 上下文超过这么多 token 就让它写交接收工，大脑派新 worker 接着做。workers.handoffTokens: 0 = 不管。 */
 export const handoffTokens = (cfg) => Math.max(0, Number(cfg.workers?.handoffTokens ?? 200000) || 0);
 
@@ -92,9 +94,10 @@ export function tidyDue(cfg, rt, stateMtime, now) {
 // activityMtime：不是守护进程写的动静（outbox、inbox/done、memory/ 最新的修改时间）；守护进程自己天天往 STATE.md 追加，不能拿它判断“有没有事”
 // workerCtx：{ worker 终端名: 上下文 token }，量不到的不写
 // workerSids：{ worker 终端名: 会话 id }，“让它交接过”按会话记，同名的新 worker 重新算
-export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0, activityMtime = stateMtime, ctx = 0, workerCtx = {}, workerSids = {}, usageToday = 0 }) {
+// workerActiveMs：{ worker 终端名: 会话记录最后写入的时间 }，只量状态为空的 worker
+export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inbox = [], now, stateMtime = 0, activityMtime = stateMtime, ctx = 0, workerCtx = {}, workerSids = {}, workerActiveMs = {}, usageToday = 0 }) {
   const L = tr(cfg.lang);
-  const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, handoffAsked: [], starts: [], ...structuredClone(prev) };
+  const rt = { lastFired: {}, announced: [], notified: {}, workerIdleSince: {}, workerSilentSince: {}, handoffAsked: [], starts: [], ...structuredClone(prev) };
   const actions = [];
   const title = cfg.title || cfg.name;
 
@@ -251,8 +254,24 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
     if (IDLE.has(w.status)) {
       rt.workerIdleSince[w.name] ??= now;
       const limit = w.name === tidyName ? 0.5 * MIN : cfg.workers.reapIdleMinutes * MIN;
-      if (now - rt.workerIdleSince[w.name] > limit) actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? L.reapTidy : L.reapIdle(cfg.workers.reapIdleMinutes) });
+      if (now - rt.workerIdleSince[w.name] > limit) {
+        actions.push({ type: "reap", worker: w, reason: w.name === tidyName ? L.reapTidy : L.reapIdle(cfg.workers.reapIdleMinutes) });
+        delete rt.workerIdleSince[w.name]; // 计时按名字记：不清的话，同名的新 worker 一起来就会被当成闲了很久
+        continue;
+      }
     } else delete rt.workerIdleSince[w.name];
+    // 兜底：状态一直是空的（会话不向 hc 报状态，比如旧版 claude），上面那条永远不触发。
+    // 拿会话记录最后写入的时间当动静（量不到就从第一次看到它算起），安静超过 reapSilentHours 也收
+    if (w.status) delete rt.workerSilentSince[w.name];
+    else {
+      rt.workerSilentSince[w.name] ??= now;
+      const hours = reapSilentHours(cfg);
+      if (hours && now - Math.max(rt.workerSilentSince[w.name], workerActiveMs[w.name] ?? 0) > hours * 60 * MIN) {
+        actions.push({ type: "reap", worker: w, reason: L.reapSilent(hours) });
+        delete rt.workerSilentSince[w.name]; // 同上：别让同名的新 worker 继承这个计时
+        continue; // 收掉了就不用再让它交接
+      }
+    }
     // 上下文太长：每轮都要重读一遍，越跑越贵。只说一次，让它写交接收工，大脑派新 worker 接着做
     const limit = handoffTokens(cfg);
     const wctx = workerCtx[w.name] ?? 0;
@@ -262,7 +281,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       actions.push({ type: "handoff", worker: w, ctx: wctx, limit });
     }
   }
-  for (const k of Object.keys(rt.workerIdleSince)) if (!seen.has(k)) delete rt.workerIdleSince[k];
+  for (const m of [rt.workerIdleSince, rt.workerSilentSince]) for (const k of Object.keys(m)) if (!seen.has(k)) delete m[k];
   const liveKeys = new Set(workers.map((w) => workerSids[w.name] ?? w.name));
   rt.handoffAsked = rt.handoffAsked.filter((k) => liveKeys.has(k));
 
@@ -618,9 +637,19 @@ export function tickBot(name, terminals, now = Date.now()) {
   const ctx = ctxOf(prev.sessionId);
   // 只量可能要交接的 worker（在干活、还没让它交接过）：每量一个要读 512KB 记录尾巴
   const asked = prev.handoffAsked ?? [];
-  const workerSids = handoffTokens(cfg) && workers.length ? usage.workerSessions(name) : {};
-  const candidates = workers.filter((w) => w.state === "live" && !IDLE.has(w.status) && workerSids[w.name] && !asked.includes(workerSids[w.name]));
+  const workerSids = workers.length ? usage.workerSessions(name) : {};
+  const candidates = !handoffTokens(cfg) ? [] : workers.filter((w) => w.state === "live" && !IDLE.has(w.status) && workerSids[w.name] && !asked.includes(workerSids[w.name]));
   const workerCtx = Object.fromEntries(candidates.map((w) => [w.name, ctxOf(workerSids[w.name])]));
+  // 状态为空、已经安静够久的 worker：再看会话记录最后写入的时间，确认它是真的不动了（没到时候不去找记录，免得每轮扫目录）
+  const silentLimit = reapSilentHours(cfg) * 60 * MIN;
+  const workerActiveMs = {};
+  for (const w of workers) {
+    const since = prev.workerSilentSince?.[w.name];
+    if (w.state !== "live" || w.status || !silentLimit || since == null || now - since <= silentLimit || !workerSids[w.name]) continue;
+    try {
+      workerActiveMs[w.name] = fs.statSync(usage.transcriptOf(workerSids[w.name], usage.PROJECTS, dirs)).mtimeMs;
+    } catch {}
+  }
   let spend = null;
   try {
     const ledger = usage.scan(name, { now });
@@ -630,7 +659,7 @@ export function tickBot(name, terminals, now = Date.now()) {
   } catch (e) {
     store.log(name, `usage scan failed: ${e.message}`);
   }
-  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, workerCtx, workerSids, usageToday: spend?.todayUsd ?? 0 });
+  const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, workerCtx, workerSids, workerActiveMs, usageToday: spend?.todayUsd ?? 0 });
   apply(cfg, rt, actions, { brain });
   // 记忆整理会话也在 bot 家目录里起，同样会被首次运行的框拦住：没人点就一直挂着，夜里的整理也不会再起
   if (isOpen(cfg)) {

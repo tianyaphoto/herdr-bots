@@ -122,7 +122,8 @@ bot stop digest                               # 停用（连 worker 一起结束
   // mcp：可选，只对全开模式生效，大脑只连这几个 MCP，写法同下面的 workers.mcp。大脑只拆解、派活，一般写 [] 就行，每次调用都省一截
   // sleepMinutes：闲多久就休眠（默认 30；remote 的 bot 默认 0 = 不睡）；quietHours：可选，比如 "23:00-07:00"，这段时间不叫醒（默认不设 = 全天都工作）
   // remote：见「在手机上看 bot」。休眠和省钱见「休眠和控制成本」
-  "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "handoffTokens": 200000, "mcp": ["context7"] },
+  "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "reapSilentHours": 3, "handoffTokens": 200000, "mcp": ["context7"] },
+  // reapIdleMinutes：worker 闲置这么久就收掉。reapSilentHours：兜底，worker 一直不向 hc 报状态（比如旧版 claude）时，会话记录这么多小时没变也收掉（默认 3；0 = 不收）
   // handoffTokens：worker 上下文超过这么多就让它写交接收工，大脑派新 worker 接着做（默认 20 万；0 = 不管）
   // mcp：可选，只对全开模式生效，worker 只连这几个 MCP 服务器（名字取自 ~/.claude.json；[] = 一个都不连）。不写 = 照常。插件和 Chrome 的 MCP 也会一起断，用到的 bot 别写
   "memoryTidy": { "enabled": true, "at": "03:00", "model": "sonnet" },   // 夜里整理记忆
@@ -323,7 +324,7 @@ bot 的家：`~/bots/<名字>/`（`BOTS_HOME` 环境变量可以换位置）。
 
 ## 实测过的坑
 
-- **hc 里的 PATH 和登录 shell 不一样**：`claude` 可能找到另一个旧版本，旧版不向 hc 报 working / idle，守护进程就不知道什么时候能叫醒它。框架用和 node 同目录的 `claude` 绝对路径（或设 `CLAUDE_BIN`），并把这个目录放到大脑和 worker 的 PATH 最前面，bot 里再起的 `claude -p` 也是同一版本。给 worker 放行的其他命令，要用 `hc exec "which -a <命令>"` 核对一遍版本。
+- **hc 里的 PATH 和登录 shell 不一样**：`claude` 可能找到另一个旧版本，旧版不向 hc 报 working / idle，守护进程就不知道什么时候能叫醒它。框架用绝对路径，按顺序取第一个存在的：`CLAUDE_BIN`、`~/.local/bin/claude`（官方原生安装）、`~/.claude/local/claude`、和当前 node 同目录的 `claude`、`~/.nvm/versions/node/*/bin/claude` 里版本最新的；所以不取决于 `bot` 命令被哪个 node 跑起来（Homebrew 的 node 旁边没有 claude）。退回 PATH 里裸的 `claude` 时 `bot doctor` 会提醒。再把这个目录放到大脑和 worker 的 PATH 最前面，bot 里再起的 `claude -p` 也是同一版本。给 worker 放行的其他命令，要用 `hc exec "which -a <命令>"` 核对一遍版本。
 - **禁令只写 `Edit(...)`**：它同时拦 Write 工具；再写 `Write(...)` 禁令，Claude Code 会在启动时报一串 "never matches"。`extraDeny` 也照这个写。
 - **Claude Code 权限规则里，单个 `/` 开头的路径是相对设置文件的**，绝对路径要写 `~/…` 或 `//…`（`fp()` 已处理）。
 - **launchd 读不了 `~/Documents`**（macOS 隐私权限）：所以 launchd 只跑 `~/bots/.ensure-supervisor.sh`，由 hc 内核去起 node。

@@ -237,7 +237,8 @@ export function claudeArgv(cfg, role, { model, effort, title, prompt, session })
     // PATH 前面加上 claude 所在目录：bot 里再起的 claude（审核脚本、技能里的 claude -p）用同一个版本，
     // 不会落到 hc 环境 PATH 里的旧版。env 会 exec 成 claude，hc 照样认得出它。
     "/usr/bin/env",
-    `PATH=${path.dirname(CLAUDE)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    // 找不到绝对路径（退回裸的 "claude"）时不加：dirname 是 "."，会把当前目录塞进 PATH
+    ...(path.isAbsolute(CLAUDE) ? [`PATH=${path.dirname(CLAUDE)}:${process.env.PATH ?? "/usr/bin:/bin"}`] : []),
     `BOTS_HOME=${BOTS_HOME}`, // hc 起的终端不继承守护进程的环境：不带上的话，会话里的 bot 命令和护栏会去默认的 ~/bots 找
     ...(away ? ["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1"] : []), // 不在家目录启动：让 --add-dir 进来的家目录 CLAUDE.md（人设）也加载
     CLAUDE,

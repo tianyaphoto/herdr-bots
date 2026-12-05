@@ -1,4 +1,5 @@
 // 所有路径从这里取。BOTS_HOME 可以用环境变量换（测试用临时目录）。
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,10 +9,31 @@ export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 export const BOTS_HOME = process.env.BOTS_HOME || path.join(HOME, "bots");
 export const CLI = path.join(REPO, "bin", "bot");
 export const NODE = process.execPath;
-// hc 内核的 PATH 跟登录 shell 不一样（实测 /opt/homebrew/bin/claude 是旧的 2.1.80，不会向 hc 报状态），
-// 所以用和 node 同一处装的 claude 的绝对路径。
-import fs from "node:fs";
-export const CLAUDE = process.env.CLAUDE_BIN || [path.join(path.dirname(process.execPath), "claude")].find((p) => fs.existsSync(p)) || "claude";
+/**
+ * 找 claude 的绝对路径，按顺序取第一个存在的。
+ * hc 内核的 PATH 跟登录 shell 不一样，排前面的 /opt/homebrew/bin/claude 是旧的 2.1.80，不向 hc 报状态：
+ * 会话状态一直是空的，守护进程就看不出 worker 闲了，收不掉。以前只找“跟当前 node 装在一起的”，
+ * 可 `bot` 命令被 Homebrew 的 node 跑起来时（#!/usr/bin/env node），那旁边没有 claude，就退回了旧版。
+ * 所以再找几个固定的安装位置，都没有才退回 PATH 里的 claude。CLAUDE_BIN 可以直接指定。
+ */
+export function findClaude({ env = process.env, home = HOME, execPath = process.execPath, exists = fs.existsSync, readdir = fs.readdirSync } = {}) {
+  if (env.CLAUDE_BIN) return env.CLAUDE_BIN;
+  const fixed = [
+    path.join(home, ".local", "bin", "claude"), // 官方原生安装（会自动更新）
+    path.join(home, ".claude", "local", "claude"), // 旧的本地安装
+    path.join(path.dirname(execPath), "claude"), // 跟当前 node 装在一起的（npm -g）
+  ].find((p) => exists(p));
+  if (fixed) return fixed;
+  // nvm 装的：版本号按数字从新到旧（v22.22.0 排在 v22.9.1 前面）。护栏每次工具调用都加载这个文件，所以前面找到了就不读目录
+  const nvm = path.join(env.NVM_DIR || path.join(home, ".nvm"), "versions", "node");
+  try {
+    const versions = readdir(nvm).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    return versions.map((v) => path.join(nvm, v, "bin", "claude")).find((p) => exists(p)) ?? "claude";
+  } catch {
+    return "claude";
+  }
+}
+export const CLAUDE = findClaude();
 
 export const botDir = (name) => path.join(BOTS_HOME, name);
 export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);

@@ -80,6 +80,7 @@ const zh = {
   killRotate: (h) => `会话已跑 ${h} 小时，换新会话`,
   reapExited: "已退出",
   reapIdle: (m) => `空闲超过 ${m} 分钟`,
+  reapSilent: (h) => `不报状态、超过 ${h} 小时没动静`,
   reapTidy: "记忆整理做完了",
   reapDisabled: "bot 已停用",
 };
@@ -142,6 +143,7 @@ const en = {
   killRotate: (h) => `session has run ${h} hours, starting a fresh one`,
   reapExited: "exited",
   reapIdle: (m) => `idle for over ${m} minutes`,
+  reapSilent: (h) => `no status reported and no activity for over ${h} hours`,
   reapTidy: "memory tidy finished",
   reapDisabled: "bot disabled",
 };

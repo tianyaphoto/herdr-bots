@@ -43,7 +43,7 @@ export function withDefaults(name, cfg) {
     schedule: [],
     ...cfg,
     brain: { model: "opus", ...cfg.brain },
-    workers: { max: 3, model: "sonnet", reapIdleMinutes: 120, ...cfg.workers },
+    workers: { max: 3, model: "sonnet", reapIdleMinutes: 120, reapSilentHours: 3, ...cfg.workers },
     permissions: { mode: "open", ...cfg.permissions },
     memoryTidy: { enabled: true, at: "03:00", model: "sonnet", ...cfg.memoryTidy },
     retro: { enabled: true, when: "weekly sun 20:00", ...cfg.retro }, // 每周复盘；那周没动静就跳过

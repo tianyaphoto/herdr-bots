@@ -122,7 +122,8 @@ How the brain operates (on start, when woken, delegating to workers, asking you,
   // mcp: optional, open mode only; the only MCP servers the brain connects to, like workers.mcp below. A brain only plans and dispatches, so [] usually fits and trims every call
   // sleepMinutes: sleep after this long idle (default 30; 0 = never; remote bots default to 0); quietHours: optional, e.g. "23:00-07:00", don't wake in this window (off by default = works around the clock)
   // remote: see "Watch a bot from your phone". Sleep and cost: see "Sleep and cost control"
-  "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "handoffTokens": 200000, "mcp": ["context7"] },
+  "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "reapSilentHours": 3, "handoffTokens": 200000, "mcp": ["context7"] },
+  // reapIdleMinutes: a worker idle this long is closed. reapSilentHours: backstop for a worker that never reports a status to hc (e.g. an old claude): closed once its transcript hasn't changed for this many hours (default 3; 0 = off)
   // handoffTokens: once a worker's context passes this, it is told to write a handover and stop; the brain dispatches a fresh worker to continue (default 200k; 0 = off)
   // mcp: optional, open mode only; the only MCP servers workers connect to (names from ~/.claude.json; [] = none). Omit = as usual. Plugin and Chrome MCP get cut too, so leave it out for bots that use them
   "memoryTidy": { "enabled": true, "at": "03:00", "model": "sonnet" },   // nightly memory cleanup
@@ -323,7 +324,7 @@ Bot homes live in `~/bots/<name>/` (set `BOTS_HOME` to move them).
 
 ## Lessons learned the hard way
 
-- **PATH inside hc differs from your login shell**: `claude` may resolve to an older install that doesn't report working / idle to hc, so the supervisor never knows when to wake the brain. The framework uses the `claude` next to `node` by absolute path (or `CLAUDE_BIN`) and puts that folder first on the brain's and workers' PATH, so any `claude -p` started inside a bot is the same version. Check any other command you allow workers with `hc exec "which -a <command>"`.
+- **PATH inside hc differs from your login shell**: `claude` may resolve to an older install that doesn't report working / idle to hc, so the supervisor never knows when to wake the brain. The framework uses an absolute path, the first that exists of: `CLAUDE_BIN`, `~/.local/bin/claude` (native install), `~/.claude/local/claude`, the `claude` next to the running `node`, the newest `~/.nvm/versions/node/*/bin/claude`; so it doesn't depend on which `node` ran the `bot` command (a Homebrew `node` has no `claude` beside it). `bot doctor` warns when it fell back to a bare `claude` from PATH. It puts that folder first on the brain's and workers' PATH, so any `claude -p` started inside a bot is the same version. Check any other command you allow workers with `hc exec "which -a <command>"`.
 - **Write deny rules as `Edit(...)` only**: an Edit deny also blocks the Write tool. Adding `Write(...)` deny rules makes Claude Code print a list of "never matches" warnings on start. Write your `extraDeny` the same way.
 - **In Claude Code permission rules, a path starting with a single `/` is relative to the settings file**. Write absolute paths as `~/…` or `//…` (`fp()` handles this).
 - **launchd can't read `~/Documents`** (macOS privacy protection), so launchd only runs `~/bots/.ensure-supervisor.sh`, and hc starts node.
