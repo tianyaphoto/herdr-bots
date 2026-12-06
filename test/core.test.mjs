@@ -225,7 +225,8 @@ test("Remote Control：只在 brain.remote 打开时给大脑加，worker 永远
 
 test("effort：写了就带 --effort，写错的忽略", () => {
   const a = claudeArgv(cfg, "brain", { model: "opus", effort: "medium", title: "t", prompt: "p" });
-  assert.deepEqual(a.slice(4, 8), ["--model", "opus", "--effort", "medium"]);
+  assert.equal(a[a.indexOf("--model") + 1], "opus");
+  assert.equal(a[a.indexOf("--effort") + 1], "medium");
   assert.ok(!claudeArgv(cfg, "brain", { model: "opus", effort: "mid", title: "t", prompt: "p" }).includes("--effort"));
   assert.ok(!claudeArgv(cfg, "brain", { model: "opus", title: "t", prompt: "p" }).includes("--effort"));
 });
@@ -260,11 +261,10 @@ test("open 模式：加载用户设置、跳过确认、不限 MCP；只留自�
   assert.equal(brainSettings(cfg).permissions.defaultMode, "dontAsk");
 });
 
-test("启动命令先把 claude 所在目录放进 PATH", () => {
+test("启动命令带上 BOTS_HOME（PATH 的两种情况见 claude-argv.test.mjs）", () => {
   const a = claudeArgv(cfg, "worker", { model: "sonnet", title: "t", prompt: "p" });
   assert.equal(a[0], "/usr/bin/env");
-  assert.ok(a[1].startsWith(`PATH=${path.dirname(a[3])}:`));
-  assert.ok(a[2].startsWith("BOTS_HOME="), "会话里带上 BOTS_HOME");
+  assert.ok(a.some((x) => x.startsWith("BOTS_HOME=")), "会话里带上 BOTS_HOME");
 });
 
 test("首次启动的确认框：认得出、知道选中的是不是“是”", async () => {

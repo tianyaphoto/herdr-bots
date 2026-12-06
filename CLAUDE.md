@@ -6,5 +6,10 @@
 - `decide()` 保持纯函数，新行为先加测试（`npm test`）。
 - 改了 `mod/bots/` 跑 `herdr-app check mod/bots`。
 - 改了权限（src/settings.mjs）要用便宜模型实打一遍：`claude -p --model haiku --setting-sources project,local --settings <生成的设置> --permission-mode dontAsk "逐条尝试……输出放行/被拒表"`，再去磁盘上核对。
-- 测试别碰真实的 ~/bots：用 `BOTS_HOME=临时目录`。
 - 私人模板放 `~/bots/.templates/`，不进这个仓库。
+
+## 规则和拦它的东西
+
+| 规则 | 谁来拦 |
+| --- | --- |
+| 测试结果不随本机变（claude 装在哪、~/bots 里有什么） | `npm test` 给每个测试文件预加载 `test/hermetic.mjs` |
