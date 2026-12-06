@@ -14,3 +14,4 @@
 | --- | --- |
 | 测试结果不随本机变（claude 装在哪、~/bots 里有什么） | `npm test` 给每个测试文件预加载 `test/hermetic.mjs` |
 | 代码和建 bot 向导里不写死 `~/bots`，用 `BOTS_HOME`（`src/paths.mjs`） | `test/bots-home.test.mjs` |
+| claude / hc / herdr-app 的位置只在 `src/paths.mjs` 找（`CLAUDE` / `HC` / `HERDR_APP`） | `test/binaries.test.mjs` |

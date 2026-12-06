@@ -1,10 +1,6 @@
 // hc（herdr-core）的薄封装。所有调用都同步、带超时，失败抛 HcError（带 hc 的 error.kind）。
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { HOME } from "./paths.mjs";
-
-const HC = process.env.HC_BIN || [path.join(HOME, ".local/bin/hc"), "/opt/homebrew/bin/hc"].find((p) => fs.existsSync(p)) || "hc";
+import { HC } from "./paths.mjs";
 
 export class HcError extends Error {
   constructor(message, kind, code) {
