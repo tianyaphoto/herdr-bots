@@ -13,3 +13,4 @@
 | 规则 | 谁来拦 |
 | --- | --- |
 | 测试结果不随本机变（claude 装在哪、~/bots 里有什么） | `npm test` 给每个测试文件预加载 `test/hermetic.mjs` |
+| 代码和建 bot 向导里不写死 `~/bots`，用 `BOTS_HOME`（`src/paths.mjs`） | `test/bots-home.test.mjs` |

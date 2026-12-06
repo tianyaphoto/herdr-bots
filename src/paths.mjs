@@ -38,6 +38,7 @@ export const CLAUDE = findClaude();
 export const botDir = (name) => path.join(BOTS_HOME, name);
 export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);
 export const SUPERVISOR_FILE = path.join(BOTS_HOME, ".supervisor.json");
+export const ENSURE_SCRIPT = path.join(BOTS_HOME, ".ensure-supervisor.sh");
 // 框架维护的协议：第一份由人设 @ 导入、每次调用都读；其余是遇到才读的细则。大脑都改不了
 export const PROTOCOL_FILES = ["PROTOCOL.md", "PROTOCOL-more.md"];
 // workers.mcp / brain.mcp 抄出来的 MCP 定义（带密钥）

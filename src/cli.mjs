@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
-import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, botDir, internal, workerName, isWorkerOf, expandHome } from "./paths.mjs";
+import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, ENSURE_SCRIPT, botDir, internal, workerName, isWorkerOf, expandHome } from "./paths.mjs";
 import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow, roster, inQuiet } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
@@ -18,7 +18,7 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
 
   bot list                         所有 bot 和状态
   bot status <bot>                 一个 bot 的详细状态
-  bot new <bot> [--template example]  从模板建一个 bot（~/bots/<bot>/）；模板在 templates/ 或 ~/bots/.templates/
+  bot new <bot> [--template example]  从模板建一个 bot（${BOTS_HOME}/<bot>/）；模板在 templates/ 或 ${BOTS_HOME}/.templates/
   bot start <bot> | stop <bot>     启用 / 停用（停用会结束它的 brain 和 worker）
   bot restart <bot> [--force] [--reason 话]  只换大脑，让改过的 bot.json / CLAUDE.md / 技能生效（worker 不受影响）；--reason 写进启动通知
   bot create [名字] [描述…]        建 bot 向导：问清楚、写好人设和配置、建好、启动、确认它在干活
@@ -176,7 +176,7 @@ function findTemplate(template) {
     const d = path.join(root, template);
     if (fs.existsSync(path.join(d, "bot.json"))) return d;
   }
-  fail(`没有这个模板：${template}（找过 ~/bots/.templates/ 和 ${path.join(REPO, "templates")}/）`);
+  fail(`没有这个模板：${template}（找过 ${path.join(BOTS_HOME, ".templates")}/ 和 ${path.join(REPO, "templates")}/）`);
 }
 
 function newBot(name, template = "example") {
@@ -331,7 +331,6 @@ function notify(bot, title, body = "") {
 // ---- 安装：launchd 每 5 分钟 + 登录时检查一次守护进程心跳，停了就在 hc 里重新拉起 ----
 
 const PLIST = path.join(HOME, "Library/LaunchAgents/com.herdr-bots.supervisor.plist");
-const ENSURE = path.join(BOTS_HOME, ".ensure-supervisor.sh");
 const MOD_LINK = path.join(HOME, ".config/herdr-app/mods/bots");
 
 function install() {
@@ -340,7 +339,7 @@ function install() {
   const hcBin = [path.join(HOME, ".local/bin/hc"), "/opt/homebrew/bin/hc"].find((p) => fs.existsSync(p)) || "hc";
   // launchd 读不了 ~/Documents（macOS 隐私权限），所以它只碰 ~/bots 和 hc；node 脚本由 hc 的内核去跑。
   fs.writeFileSync(
-    ENSURE,
+    ENSURE_SCRIPT,
     `#!/bin/zsh
 # 由 bot install 生成。launchd 每 5 分钟跑一次：守护进程心跳超过 3 分钟没更新，就在 hc 里重启它。
 HB=${SUPERVISOR_FILE}
@@ -359,7 +358,7 @@ $HC run --bg --no-parent --name bots-supervisor --cwd ${BOTS_HOME} -- ${NODE} ${
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.herdr-bots.supervisor</string>
-  <key>ProgramArguments</key><array><string>/bin/zsh</string><string>${ENSURE}</string></array>
+  <key>ProgramArguments</key><array><string>/bin/zsh</string><string>${ENSURE_SCRIPT}</string></array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>300</integer>
   <key>StandardOutPath</key><string>${BOTS_HOME}/.ensure.log</string>
