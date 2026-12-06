@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
-import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, ENSURE_SCRIPT, botDir, internal, workerName, isWorkerOf, expandHome } from "./paths.mjs";
+import { BOTS_HOME, REPO, HOME, CLI, NODE, CLAUDE, NAME_RE, BOT_RE, SUPERVISOR_FILE, ENSURE_SCRIPT, HC, botDir, internal, workerName, isWorkerOf, expandHome } from "./paths.mjs";
 import { tick, heartbeat, writeSettings, restartBrain, notifyMac, tidyNow, roster, inQuiet } from "./supervisor.mjs";
 import { runDoctor, doctorAlerts, formatDoctor } from "./doctor.mjs";
 import * as memory from "./memory.mjs";
@@ -336,14 +336,13 @@ const MOD_LINK = path.join(HOME, ".config/herdr-app/mods/bots");
 function install() {
   fs.mkdirSync(BOTS_HOME, { recursive: true });
   writeCliJson();
-  const hcBin = [path.join(HOME, ".local/bin/hc"), "/opt/homebrew/bin/hc"].find((p) => fs.existsSync(p)) || "hc";
   // launchd 读不了 ~/Documents（macOS 隐私权限），所以它只碰 ~/bots 和 hc；node 脚本由 hc 的内核去跑。
   fs.writeFileSync(
     ENSURE_SCRIPT,
     `#!/bin/zsh
 # 由 bot install 生成。launchd 每 5 分钟跑一次：守护进程心跳超过 3 分钟没更新，就在 hc 里重启它。
 HB=${SUPERVISOR_FILE}
-HC=${hcBin}
+HC=${HC}
 if [[ -f $HB ]] && (( $(date +%s) - $(stat -f %m "$HB") < 180 )); then exit 0; fi
 $HC kill bots-supervisor >/dev/null 2>&1
 $HC rm bots-supervisor >/dev/null 2>&1

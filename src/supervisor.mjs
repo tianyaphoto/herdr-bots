@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
-import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI, PROTOCOL_FILES } from "./paths.mjs";
+import { BOTS_HOME, HOME, REPO, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI, PROTOCOL_FILES, HERDR_APP } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { dueEvents } from "./schedule.mjs";
 import { brainSettings, workerSettings, writeMcpConfig, claudeArgv, isOpen, isFull, workDir, startsAway, messageBlocked } from "./settings.mjs";
@@ -441,10 +441,9 @@ function renameSpace(cfg, rt) {
   // 改名命令报成功不等于真改了（空间 id 被 Herdr 换掉时会落空）：每 5 分钟对一次 Herdr 里的真实名字
   if (rt.spaceNamed === title && Date.now() - (rt.spaceCheckedMs ?? 0) < 5 * MIN) return;
   try {
-    const app = [path.join(HOME, ".local/bin/herdr-app"), "/opt/homebrew/bin/herdr-app"].find((p) => fs.existsSync(p)) || "herdr-app";
-    const spaces = JSON.parse(execFileSync(app, ["ls"], { timeout: 5000, encoding: "utf8" })).spaces ?? [];
+    const spaces = JSON.parse(execFileSync(HERDR_APP, ["ls"], { timeout: 5000, encoding: "utf8" })).spaces ?? [];
     const current = spaces.find((sp) => sp.id === rt.spaceId)?.name;
-    if (current !== undefined && current !== title) execFileSync(app, ["do", "space.rename", "--id", rt.spaceId, "--name", title], { timeout: 5000, stdio: "ignore" });
+    if (current !== undefined && current !== title) execFileSync(HERDR_APP, ["do", "space.rename", "--id", rt.spaceId, "--name", title], { timeout: 5000, stdio: "ignore" });
     rt.spaceNamed = title;
     rt.spaceCheckedMs = Date.now();
   } catch {} // Herdr 窗口没开就下次再试

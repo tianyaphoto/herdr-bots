@@ -34,6 +34,9 @@ export function findClaude({ env = process.env, home = HOME, execPath = process.
   }
 }
 export const CLAUDE = findClaude();
+const installed = (tool) => [path.join(HOME, ".local", "bin", tool), path.join("/opt/homebrew/bin", tool)].find((p) => fs.existsSync(p));
+export const HC = process.env.HC_BIN || installed("hc") || "hc";
+export const HERDR_APP = installed("herdr-app") || "herdr-app";
 
 export const botDir = (name) => path.join(BOTS_HOME, name);
 export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);
