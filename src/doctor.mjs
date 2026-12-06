@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { BOTS_HOME, CLAUDE, SUPERVISOR_FILE, botDir, internal, brainName } from "./paths.mjs";
+import { BOTS_HOME, CLAUDE, SUPERVISOR_FILE, ENSURE_SCRIPT, botDir, internal, brainName } from "./paths.mjs";
 import { EFFORTS, workDir, AUTONOMIES, isFull } from "./settings.mjs";
 import { dueEvents } from "./schedule.mjs";
 import * as store from "./store.mjs";
@@ -110,8 +110,8 @@ export function runDoctor({ fromSupervisor = false } = {}) {
   out.push(authCheck(readAuth(), now));
   if (!fromSupervisor) {
     const sup = store.readJson(SUPERVISOR_FILE, null);
-    if (!sup) out.push(bad("supervisor", "守护进程没在跑（没有心跳文件）", "bot install；装过的话跑 ~/bots/.ensure-supervisor.sh"));
-    else if (now - sup.ts > 90000) out.push(bad("supervisor", `守护进程 ${Math.round((now - sup.ts) / 1000)} 秒没心跳了`, "launchd 最多 5 分钟内会拉起；急的话删 ~/bots/.supervisor.json 再跑 ~/bots/.ensure-supervisor.sh"));
+    if (!sup) out.push(bad("supervisor", "守护进程没在跑（没有心跳文件）", `bot install；装过的话跑 ${ENSURE_SCRIPT}`));
+    else if (now - sup.ts > 90000) out.push(bad("supervisor", `守护进程 ${Math.round((now - sup.ts) / 1000)} 秒没心跳了`, `launchd 最多 5 分钟内会拉起；急的话删 ${SUPERVISOR_FILE} 再跑 ${ENSURE_SCRIPT}`));
     else out.push(ok("supervisor", "守护进程在跑"));
   }
   const gb = freeGB(os.homedir());
