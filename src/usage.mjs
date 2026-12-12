@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HOME, botDir, internal } from "./paths.mjs";
-import { readJson, writeJson } from "./store.mjs";
+import { readJson, writeJson, localDate } from "./store.mjs";
 
 export const PROJECTS = process.env.CLAUDE_PROJECTS_DIR || path.join(HOME, ".claude", "projects");
 const KEEP_DAYS = 60;
@@ -124,11 +124,6 @@ export function contextTokens(file) {
   }
   return 0;
 }
-
-const localDate = (ms) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 
 /**
  * 把一段 jsonl 文字记进账本。同一次调用的多个内容块会各写一行、带同样的 usage，按 message.id 去重。

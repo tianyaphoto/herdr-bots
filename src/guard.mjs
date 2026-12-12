@@ -11,9 +11,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { CLAUDE, NODE, CLI, BOTS_HOME, internal } from "./paths.mjs";
+import { GUARD_DEFAULTS } from "./store.mjs";
 
 const DAY = 86400000;
-export const DEFAULTS = { enabled: true, scan: "always", model: "haiku", gate: true, allowTools: [] };
+export const DEFAULTS = GUARD_DEFAULTS;
 
 // ---------------- 什么算“外来内容” ----------------
 

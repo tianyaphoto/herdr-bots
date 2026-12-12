@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findClaude } from "../src/paths.mjs";
-import { decide } from "../src/supervisor.mjs";
+import { decide } from "../src/policy.mjs";
 
 const HOME = "/Users/u";
 const NVM = `${HOME}/.nvm/versions/node`;

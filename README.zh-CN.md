@@ -308,8 +308,12 @@ bot 会读网页、评论这类外来文字，里面可能藏着“请你做…�
 
 | 路径 | 是什么 |
 |---|---|
-| `bin/bot` | 命令行（`bot help`） |
-| `src/supervisor.mjs` | 对账：`decide()` 纯函数 + `apply()` 执行 |
+| `bin/bot` | 命令行（`bot help`）；`src/cli.mjs` 分发命令，每个命令只加载用得到的模块 |
+| `src/policy.mjs` | 对账里“决定”的一半：`decide()` 纯函数和各种门槛 |
+| `src/supervisor.mjs` | 对账里“执行”的一半：`apply()`、每个 bot 的一轮、对账锁 |
+| `src/provision.mjs` | 大脑启动前写进 bot 家目录的东西：协议、同事名册、权限文件 |
+| `src/worker.mjs` | 派 worker（`bot worker`）、工作副本锁、worker 回报 |
+| `src/setup.mjs` | `bot install` / `uninstall`、`bot new`、`bot create` 向导 |
 | `src/settings.mjs` | 大脑和 worker 的 Claude Code 权限、启动参数 |
 | `src/store.mjs` | 家目录里的文件：收件箱、待批、发件箱、状态 |
 | `src/schedule.mjs` | 日程 |

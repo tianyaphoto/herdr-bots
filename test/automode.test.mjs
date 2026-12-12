@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { workerSettings, brainSettings, autoAllow } from "../src/settings.mjs";
 import { gateCheck } from "../src/guard.mjs";
-import { renderProtocol } from "../src/supervisor.mjs";
+import { renderProtocol } from "../src/provision.mjs";
 import { withDefaults } from "../src/store.mjs";
 
 const open = (extra = {}) => ({ name: "yt", permissions: { mode: "open" }, workers: {}, ...extra });

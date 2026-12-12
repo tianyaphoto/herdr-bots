@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
-import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
+import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/policy.mjs";
 import { brainSettings, workerSettings, claudeArgv, mcpConfig, skillOverrides, BRAIN_UNUSED_TOOLS } from "../src/settings.mjs";
 import path from "node:path";
 import fs from "node:fs";
@@ -293,7 +293,7 @@ test("bot 之间发消息：受限模式两边都要点名，全开模式不用"
 });
 
 test("PROTOCOL.md 从框架模板渲染，变量都替换掉", async () => {
-  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const { renderProtocol } = await import("../src/provision.mjs");
   const t = renderProtocol("yt");
   assert.ok(!t.includes("{{"), "还有没替换的变量");
   assert.ok(t.includes(" msg yt ") && t.includes("和别的 bot 协作"));
@@ -301,7 +301,7 @@ test("PROTOCOL.md 从框架模板渲染，变量都替换掉", async () => {
 });
 
 test("协议分两份：核心每次都读要短，细则遇到才读；两份都渲染、大脑都改不了", async () => {
-  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const { renderProtocol } = await import("../src/provision.mjs");
   const { gateCheck } = await import("../src/guard.mjs");
   const { botDir } = await import("../src/paths.mjs");
   for (const lang of ["zh", "en"]) {
@@ -344,7 +344,7 @@ test("整理记忆的会话永远受限：只能改 memory/ 和 outbox/，不能
 });
 
 test("夜里整理记忆：过了时间、今天没整理过、上次之后有动静才跑；整理完闲下来半分钟就收", async () => {
-  const { tidyDue } = await import("../src/supervisor.mjs");
+  const { tidyDue } = await import("../src/policy.mjs");
   const c = { ...cfg, memoryTidy: { enabled: true, at: "03:00" } };
   const night = at("2026-11-30T03:30:00");
   assert.equal(tidyDue(c, {}, night - 3600000, at("2026-11-30T02:59:00")), false, "没到点");
@@ -393,7 +393,8 @@ test("叫醒通知把收件箱文件名翻成人话", async () => {
 });
 
 test("lang: en 的 bot：启动原因、叫醒通知、协议都是英文；默认中文", async () => {
-  const { describeEvent, renderProtocol } = await import("../src/supervisor.mjs");
+  const { renderProtocol } = await import("../src/provision.mjs");
+  const { describeEvent } = await import("../src/supervisor.mjs");
   const { tr } = await import("../src/i18n.mjs");
   const en = { ...cfg, lang: "en" };
   const r = decide({ cfg: en, rt: {}, brain: null, now });
@@ -409,7 +410,7 @@ test("lang: en 的 bot：启动原因、叫醒通知、协议都是英文；默�
 test("cwd：从别的目录启动时，家目录用 --add-dir 加进来并让它的 CLAUDE.md 加载；不写 cwd 一切照旧；整理记忆不受影响", async () => {
   const { workDir, startsAway } = await import("../src/settings.mjs");
   const { botDir } = await import("../src/paths.mjs");
-  const { renderProtocol } = await import("../src/supervisor.mjs");
+  const { renderProtocol } = await import("../src/provision.mjs");
   const os = await import("node:os");
   const c = { ...cfg, cwd: "~/workspace", permissions: { mode: "open" } };
   assert.equal(workDir(c), path.join(os.homedir(), "workspace"));

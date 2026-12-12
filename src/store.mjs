@@ -3,6 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { BOTS_HOME, botDir, internal, NAME_RE } from "./paths.mjs";
 import { tr } from "./i18n.mjs";
+import { stamp, fileStamp } from "./time.mjs";
+
+export { stamp, fileStamp, localDate } from "./time.mjs";
 
 export function readJson(file, fallback = null) {
   try {
@@ -32,6 +35,12 @@ export function listBots() {
     .sort();
 }
 
+export const AUTONOMIES = ["full", "ask"]; // full：全自动（默认），只有危险操作找用户批准；ask：对外动作也要批
+export const isFull = (cfg) => cfg.autonomy !== "ask";
+
+// 护栏的默认值（guard.mjs 的钩子和 bot.json 的 guardrails 共用这一份）
+export const GUARD_DEFAULTS = { enabled: true, scan: "always", model: "haiku", gate: true, allowTools: [] };
+
 // bot.json 的默认值。权限默认全开（"open"）；要受限写 "permissions": { "mode": "locked" }。
 // 注意：settings.mjs 里的函数拿到没写 mode 的对象时按受限处理（单测直接传对象），默认全开只在这里补。
 export function withDefaults(name, cfg) {
@@ -48,7 +57,7 @@ export function withDefaults(name, cfg) {
     memoryTidy: { enabled: true, at: "03:00", model: "sonnet", ...cfg.memoryTidy },
     retro: { enabled: true, when: "weekly sun 20:00", ...cfg.retro }, // 每周复盘；那周没动静就跳过
     budget: { ...cfg.budget }, // dailyUSD：按 API 价折算的每日上限，到了就不再自动叫醒（不写 = 不限）
-    guardrails: { enabled: true, scan: "always", model: "haiku", gate: true, allowTools: [], ...cfg.guardrails },
+    guardrails: { ...GUARD_DEFAULTS, ...cfg.guardrails },
   };
 }
 
@@ -76,12 +85,31 @@ export function saveConfigField(name, key, value) {
 export const loadRuntime = (name) => readJson(internal(name, "runtime.json"), {});
 export const saveRuntime = (name, rt) => writeJson(internal(name, "runtime.json"), rt);
 
-const stamp = (d = new Date()) => {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-};
-const fileStamp = (d = new Date()) => stamp(d).replace(/[-: ]/g, "").replace(/^(\d{8})/, "$1-");
-export { stamp };
+/**
+ * 用一个目录当锁（mkdir 是原子的）。拿到返回释放函数，被别人占着返回 null；占了超过 staleMs 的当成死锁，抢过来。
+ * release.touch()：长活中途续期，别让别的进程以为锁过期。
+ */
+export function dirLock(dir, staleMs) {
+  try {
+    fs.mkdirSync(dir);
+  } catch {
+    let age = Infinity;
+    try {
+      age = Date.now() - fs.statSync(dir).mtimeMs;
+    } catch {}
+    if (age < staleMs) return null;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const release = () => fs.rmSync(dir, { recursive: true, force: true });
+  release.touch = () => {
+    try {
+      const t = new Date();
+      fs.utimesSync(dir, t, t);
+    } catch {}
+  };
+  return release;
+}
 
 // ---- 收件箱：一事件一文件；bot 处理完挪进 inbox/done/ ----
 

@@ -7,7 +7,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 process.env.BOTS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "bots-repolock-"));
-const { repoKey, repoHolder } = await import("../src/cli.mjs");
+const { repoKey, repoHolder } = await import("../src/worker.mjs");
 
 test("repoKey：git 仓库按根目录算（子目录、软链都认得）；还没建的目录按绝对路径算", () => {
   const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "repo-")));

@@ -308,8 +308,12 @@ The nightly memory tidy always runs locked, whatever the bot's mode.
 
 | Path | What it is |
 |---|---|
-| `bin/bot` | The CLI (`bot help`) |
-| `src/supervisor.mjs` | Reconciliation: pure `decide()` plus `apply()` |
+| `bin/bot` | The CLI (`bot help`); `src/cli.mjs` dispatches each command and loads only the modules it needs |
+| `src/policy.mjs` | Reconciliation, the deciding half: pure `decide()` and its thresholds |
+| `src/supervisor.mjs` | Reconciliation, the doing half: `apply()`, one pass per bot, the pass lock |
+| `src/provision.mjs` | What is written into a bot's home before its brain starts: protocol, roster, settings files |
+| `src/worker.mjs` | Dispatching workers (`bot worker`), the working-copy lock, worker reports |
+| `src/setup.mjs` | `bot install` / `uninstall`, `bot new`, the `bot create` wizard |
 | `src/settings.mjs` | Claude Code permissions and launch arguments for brain and workers |
 | `src/store.mjs` | Files in a bot's home: inbox, approvals, outbox, state |
 | `src/schedule.mjs` | Schedules |

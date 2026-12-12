@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { BOTS_HOME, CLAUDE, SUPERVISOR_FILE, ENSURE_SCRIPT, botDir, internal, brainName } from "./paths.mjs";
-import { EFFORTS, workDir, AUTONOMIES, isFull } from "./settings.mjs";
+import { EFFORTS, workDir, AUTONOMIES, isFull, FIRST_RUN_DIALOGS } from "./settings.mjs";
 import { dueEvents } from "./schedule.mjs";
 import * as store from "./store.mjs";
 import * as hc from "./hc.mjs";
@@ -13,7 +13,6 @@ import { recentGuardEvents } from "./guard.mjs";
 
 const DAY = 86400000;
 const DOCTOR_FILE = path.join(BOTS_HOME, ".doctor.json");
-export const FIRST_RUN_DIALOG_TEXT = ["Yes, I trust this folder", "Yes, allow external imports"];
 
 const ok = (key, msg) => ({ level: "ok", key, msg });
 const warn = (key, msg, fix) => ({ level: "warn", key, msg, fix });
@@ -56,7 +55,7 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
   if (rt.backoffUntil && rt.backoffUntil > now) out.push(bad(k("backoff"), `${label}：大脑反复崩溃，暂停到 ${new Date(rt.backoffUntil).toLocaleTimeString()}`, `看 ${internal(name, "supervisor.log")} 和大脑的屏幕；修好后 bot restart ${name}`));
   else if (!brain && rt.asleep) out.push(ok(k("brain"), `${label}：大脑睡着了（有事会被叫醒）`));
   else if (!brain) out.push(bad(k("brain"), `${label}：大脑没在跑`, `守护进程会拉起它；一直不起来就看 ${internal(name, "supervisor.log")}`));
-  else if (FIRST_RUN_DIALOG_TEXT.some((t) => screen.includes(t))) out.push(bad(k("dialog"), `${label}：大脑卡在 Claude Code 的确认框上`, `在 Herdr 里打开这个 bot 的空间点“是”；全开模式的 bot 守护进程会自动点`));
+  else if (FIRST_RUN_DIALOGS.some((t) => screen.includes(t))) out.push(bad(k("dialog"), `${label}：大脑卡在 Claude Code 的确认框上`, `在 Herdr 里打开这个 bot 的空间点“是”；全开模式的 bot 守护进程会自动点`));
   else out.push(ok(k("brain"), `${label}：大脑在跑（${brain.status ?? "启动中"}）`));
   // 事件放了半小时还没处理，而大脑闲着：多半是叫不醒
   const oldest = inbox.map((f) => f.mtimeMs).sort((a, b) => a - b)[0];

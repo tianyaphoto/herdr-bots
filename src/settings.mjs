@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome, PROTOCOL_FILES, mcpFile } from "./paths.mjs";
 import { guardHooks } from "./guard.mjs";
-import { readJson, writeJson } from "./store.mjs";
+import { readJson, writeJson, AUTONOMIES, isFull } from "./store.mjs";
 import { DANGER_BRIEF_EN } from "./i18n.mjs";
 
 // Claude Code 的路径规则里，单个 / 开头是“相对设置文件”，绝对路径要写 // 或 ~/。
@@ -115,8 +115,7 @@ export function tidySettings(cfg) {
 // "open"：和你自己开的 Claude Code 一样——加载你的全局设置、MCP、插件和技能，跳过所有权限确认。
 // 只留 bot.json 里自己写的 extraDeny 和 hooks（以及你全局设置里本来就有的钩子）。
 export const isOpen = (cfg) => cfg.permissions?.mode === "open";
-export const AUTONOMIES = ["full", "ask"]; // full：全自动（默认），只有危险操作找用户批准；ask：对外动作也要批
-export const isFull = (cfg) => cfg.autonomy !== "ask";
+export { AUTONOMIES, isFull };
 // 跳过确认之外，Claude Code 的自动模式分类器还会单独拦动作（例如 Chrome 里点“发布 / 预定”），无人值守时就卡住。
 // 默认告诉它：这是用户预先授权的 bot，岗位内的事放行。全自动（默认）的连对外动作一起放行；"ask" 的只放行 workers.allowOutward 写的。
 // 删用户已有的数据、碰凭据、花钱、签协议永不放行（和协议的危险清单一致），分类器照拦。
@@ -275,6 +274,9 @@ function closedWorkerSettings(cfg) {
 /** claude 的启动参数。--add-dir 是可变参数，后面必须紧跟一个普通选项（-n）再放提示词。 */
 // Remote Control 会话名：出现在 claude.ai/code 和手机 App 的会话列表里
 export const remoteName = (cfg) => `${cfg.avatar ? cfg.avatar + " " : ""}${cfg.title || cfg.name} · bot`;
+
+// 首次进新文件夹时 Claude Code 会问两件事：信任这个文件夹、允许 CLAUDE.md 导入外部文件。这是确认框上“是”那一项的字样。
+export const FIRST_RUN_DIALOGS = ["Yes, I trust this folder", "Yes, allow external imports"];
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 

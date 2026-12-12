@@ -14,11 +14,6 @@ const KEEP = 14; // 留最近几份快照
 const snapRoot = (name) => internal(name, "memory-snapshots");
 const memDir = (name) => path.join(botDir(name), "memory");
 
-function stampId(now = new Date()) {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
-}
-
 export function snapshots(name) {
   try {
     return fs
@@ -32,8 +27,8 @@ export function snapshots(name) {
 
 /** 把 memory/ 整个复制一份，返回快照 id。 */
 export function snapshot(name, suffix = "") {
-  let id = stampId() + suffix;
-  for (let i = 2; fs.existsSync(path.join(snapRoot(name), id)); i++) id = `${stampId()}${suffix}-${i}`;
+  let id = store.fileStamp() + suffix;
+  for (let i = 2; fs.existsSync(path.join(snapRoot(name), id)); i++) id = `${store.fileStamp()}${suffix}-${i}`;
   const dst = path.join(snapRoot(name), id);
   fs.mkdirSync(dst, { recursive: true });
   if (fs.existsSync(memDir(name))) fs.cpSync(memDir(name), dst, { recursive: true });

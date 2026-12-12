@@ -7,7 +7,7 @@ import path from "node:path";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "bots-roster-"));
 process.env.BOTS_HOME = home;
-const { roster, renderProtocol } = await import("../src/supervisor.mjs");
+const { roster, renderProtocol } = await import("../src/provision.mjs");
 const { loadConfig } = await import("../src/store.mjs");
 const rosterOf = (n) => roster(loadConfig(n));
 

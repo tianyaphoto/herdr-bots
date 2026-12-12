@@ -9,7 +9,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bots-cost-"));
 process.env.BOTS_HOME = path.join(tmp, "bots");
 process.env.CLAUDE_PROJECTS_DIR = path.join(tmp, "projects");
 
-const { decide, inQuiet, canResume, sleepMs, ROTATE_IDLE_MS, ROTATE_HARD_IDLE_MS, RETRO_ID } = await import("../src/supervisor.mjs");
+const { decide, inQuiet, canResume, sleepMs, ROTATE_IDLE_MS, ROTATE_HARD_IDLE_MS, RETRO_ID } = await import("../src/policy.mjs");
 const usage = await import("../src/usage.mjs");
 const { claudeArgv } = await import("../src/settings.mjs");
 
