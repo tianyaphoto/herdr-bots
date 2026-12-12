@@ -160,8 +160,8 @@ async function notify(bot, title, body = "") {
 
 // Claude Code 钩子入口：stdin 是钩子事件 JSON，stdout 是钩子的答复。任何错误都放行，绝不卡住会话。
 async function guardHook(phase, bot) {
+  const { onPre, onPost } = await import("./guard.mjs");
   try {
-    const { onPre, onPost } = await import("./guard.mjs");
     const ev = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
     const c = store.loadConfig(bot);
     const g = { ...c.guardrails, lang: c.lang, full: store.isFull(c) };

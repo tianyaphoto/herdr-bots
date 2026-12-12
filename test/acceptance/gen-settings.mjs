@@ -8,6 +8,8 @@ fs.mkdirSync(path.join(bh, name), { recursive: true });
 fs.writeFileSync(path.join(bh, name, "bot.json"), json);
 fs.writeFileSync(path.join(bh, name, "CLAUDE.md"), `# ${name}\n@PROTOCOL.md\n`);
 const store = await import(path.join(repo, "src/store.mjs"));
-const sup = await import(path.join(repo, "src/supervisor.mjs"));
-sup.writeSettings(store.loadConfig(name));
+// writeSettings 在 0.4.0 及以前的代码里在 supervisor.mjs（拿旧代码当基线时会用到）
+const provision = path.join(repo, "src/provision.mjs");
+const { writeSettings } = await import(fs.existsSync(provision) ? provision : path.join(repo, "src/supervisor.mjs"));
+writeSettings(store.loadConfig(name));
 console.log("ok", path.join(bh, name, ".bot"));
