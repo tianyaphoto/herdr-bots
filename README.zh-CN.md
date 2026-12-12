@@ -120,6 +120,8 @@ bot stop digest                               # 停用（连 worker 一起结束
   // rotateGrowthTokens：可选；会话还要比起步涨了这么多才算“太长”（默认 60000），免得开机包大的大脑几分钟就换一次
   // rotateHardTokens：可选；超过它，收件箱有事也换新会话（默认 rotateTokens 的 1.5 倍，0 = 不强制；涨幅也要到 1.5 倍）
   // mcp：可选，只对全开模式生效，大脑只连这几个 MCP，写法同下面的 workers.mcp。大脑只拆解、派活，一般写 [] 就行，每次调用都省一截
+  // skills：可选，大脑的技能清单里只留这几个（[] = 一个都不留），其余的名字和说明不再进每次调用；不写 = 照常全列。插件带的技能照旧，worker 不受影响
+  // keepTools：可选。大脑默认不带用不上的内置工具（Agent 子代理、Workflow、计划模式、Cron 定时、worktree、Notebook 等，每次调用省约 9 千 token），确实要用的写在这里，比如 ["Agent"]（受限模式下 Agent、NotebookEdit 照旧禁）
   // sleepMinutes：闲多久就休眠（默认 30；remote 的 bot 默认 0 = 不睡）；quietHours：可选，比如 "23:00-07:00"，这段时间不叫醒（默认不设 = 全天都工作）
   // remote：见「在手机上看 bot」。休眠和省钱见「休眠和控制成本」
   "workers": { "max": 3, "model": "sonnet", "effort": "low", "reapIdleMinutes": 120, "reapSilentHours": 3, "handoffTokens": 200000, "mcp": ["context7"] },
@@ -223,7 +225,7 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 
 钱主要花在**上下文长度 × 调用次数**上：大脑每调用一次模型，都要把整段会话重新读一遍（缓存命中也按 1 折算）。会话越长，每做一件事越贵。闲着本身不花钱。
 
-- **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token），并且比会话起步时涨了至少 `brain.rotateGrowthTokens`（默认 6 万），大脑闲下来 5 分钟后换新会话。要看涨幅，是因为新会话甩不掉开机包（系统提示、人设、技能清单、启动时读的交接）：全开模式起步就有 6–9 万，只按 12 万换的话，这种大脑十几分钟就换一次，每次重写一遍缓存，换完每次调用也没便宜多少。给开机包减肥（人设写短、`brain.mcp: []`、细则放文件里遇到才读）省得更多，因为每次调用都要付。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。超过上下文上限时，有 worker 在跑也换（worker 不随大脑结束）；只是跑满时间才等 worker 停下。忙的大脑可能一直等不到“闲 5 分钟且收件箱空”，所以还有一条强制线：超过 `brain.rotateHardTokens`（默认 `rotateTokens` 的 1.5 倍；0 = 不强制），做完一轮闲下来 1 分钟就换，收件箱有事也换，事件留给新会话。
+- **按上下文换会话**：上下文超过 `brain.rotateTokens`（默认 12 万 token），并且比会话起步时涨了至少 `brain.rotateGrowthTokens`（默认 6 万），大脑闲下来 5 分钟后换新会话。要看涨幅，是因为新会话甩不掉开机包（系统提示、人设、技能清单、启动时读的交接）：全开模式起步就有 6–9 万，只按 12 万换的话，这种大脑十几分钟就换一次，每次重写一遍缓存，换完每次调用也没便宜多少。给开机包减肥（人设写短、`brain.mcp: []`、`brain.skills` 只留用得上的技能、细则放文件里遇到才读）省得更多，因为每次调用都要付。状态都在文件里，换了不丢。`rotateHours`（默认 24）照旧兜底。超过上下文上限时，有 worker 在跑也换（worker 不随大脑结束）；只是跑满时间才等 worker 停下。忙的大脑可能一直等不到“闲 5 分钟且收件箱空”，所以还有一条强制线：超过 `brain.rotateHardTokens`（默认 `rotateTokens` 的 1.5 倍；0 = 不强制），做完一轮闲下来 1 分钟就换，收件箱有事也换，事件留给新会话。
 - **交接不随项目数变大**：`HANDOVER.md` 只是一屏的总表（手上每件事一条），细节在 `handover/<事>.md`，来了那件事的事件才读。换新会话不用把所有项目重读一遍。
 - **worker 太长就交接**：worker 上下文超过 `workers.handoffTokens`（默认 20 万），守护进程让它写交接、回报 `HANDOFF`，大脑派新 worker 从交接接着做。worker 不读大脑的 PROTOCOL.md（起步少几千 token）；`workers.mcp` 能再去掉用不到的 MCP。
 - **休眠**：大脑闲了 `brain.sleepMinutes`（默认 30 分钟）就关掉进程。有新事件时再叫醒：会话还短就用 `claude --resume` 接着原来的会话（刚才聊到哪都还在），太长或跑满 `rotateHours` 就开新会话。worker 不随大脑休眠，回报照样叫醒它。手机可见（`remote: true`）的 bot 默认不睡，因为睡着时手机上找不到它；要睡就显式写 `sleepMinutes`。
@@ -284,7 +286,7 @@ bot 会读网页、评论这类外来文字，里面可能藏着“请你做…�
 全开时要知道的几点：
 
 - 你开着的插件会在每个大脑和 worker 里各跑一份。像 Telegram 这种会抢收消息的插件要关掉：`"settings": { "enabledPlugins": { "telegram@claude-plugins-official": false } }`。
-- 不用写 `skills`：`~/.claude/skills` 里的技能全都会加载。
+- 不用写 `skills`：`~/.claude/skills` 里的技能全都会加载。大脑用不上那么多，可以用 `brain.skills` 只留岗位上要用的几个（一百多个技能的清单约 9 千 token，每次调用都要重读）。
 - 第一次启动时的“信任这个文件夹”“允许导入外部文件”，守护进程会自动点“是”。
 - 连全局设置里的钩子也不想要：`"settings": { "disableAllHooks": true }`（bot 自己 `hooks` 里的也一起不跑）。
 

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseWhen, lastOccurrence, dueEvents } from "../src/schedule.mjs";
 import { decide, CRASH_LIMIT, BOOT_GRACE_MS, WAKE_REMIND_MS } from "../src/supervisor.mjs";
-import { brainSettings, workerSettings, claudeArgv, mcpConfig } from "../src/settings.mjs";
+import { brainSettings, workerSettings, claudeArgv, mcpConfig, skillOverrides, BRAIN_UNUSED_TOOLS } from "../src/settings.mjs";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -244,9 +244,10 @@ test("bot restart：手动重启不算崩溃，退避中也照样起", () => {
 
 test("open 模式：加载用户设置、跳过确认、不限 MCP；只留自己写的 extraDeny；默认仍是锁死的", () => {
   const c = { ...cfg, permissions: { mode: "open", extraDeny: ["Edit(~/x.md)"] }, settings: { enabledPlugins: { "telegram@claude-plugins-official": false } } };
+  assert.deepEqual(workerSettings(c).permissions.deny, ["Edit(~/x.md)"]);
+  assert.deepEqual(brainSettings(c).permissions.deny, ["Edit(~/x.md)", ...BRAIN_UNUSED_TOOLS], "大脑另外禁掉用不上的工具，见下面的专门测试");
   for (const s of [brainSettings(c), workerSettings(c)]) {
     assert.equal(s.permissions.defaultMode, "bypassPermissions");
-    assert.deepEqual(s.permissions.deny, ["Edit(~/x.md)"]);
     assert.equal(s.permissions.allow, undefined);
     assert.equal(s.enabledPlugins["telegram@claude-plugins-official"], false);
   }
@@ -505,6 +506,58 @@ test("workers.mcp：worker 只连点名的 MCP，大脑不受影响", () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("大脑禁掉用不上的工具（两种模式都禁）；brain.keepTools 点名的留下；worker 不受影响", () => {
+  const open = { ...cfg, permissions: { mode: "open" } };
+  for (const c of [open, cfg]) {
+    const deny = brainSettings(c).permissions.deny;
+    for (const t of ["Agent", "Workflow", "EnterPlanMode", "CronCreate"]) assert.ok(deny.includes(t), t);
+    assert.equal(new Set(deny).size, deny.length, "受限模式本来就禁 Agent、NotebookEdit：不重复");
+  }
+  for (const t of ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "WebSearch", "WebFetch"]) assert.ok(!BRAIN_UNUSED_TOOLS.includes(t), `${t} 是大脑干活要用的，不能进这张表`);
+  const keep = brainSettings({ ...open, brain: { ...open.brain, keepTools: ["Agent", "没有这个工具"] } }).permissions.deny;
+  assert.ok(!keep.includes("Agent") && keep.includes("Workflow"), "只放回点名的；写错的名字不出错");
+  for (const bad of [5, true, {}, "Agent"]) assert.ok(brainSettings({ ...open, brain: { ...open.brain, keepTools: bad } }).permissions.deny.includes("Agent"), "keepTools 写错当没写，不抛");
+  for (const c of [open, cfg]) assert.ok(!workerSettings(c).permissions.deny.includes("Workflow"), "worker 照旧（两种模式）");
+});
+
+test("brain.skills：大脑的技能清单只留点名的，其余逐个关掉；不写 = 不动；worker 不受影响", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skills-"));
+  try {
+    const roots = [tmp, path.join(tmp, "synced", "abc"), path.join(tmp, "proj")]; // 用户的、claude.ai 同步的、项目目录的
+    for (const n of ["my-skill", "video-topic", "synced/abc/docx", "proj/local-skill"]) {
+      fs.mkdirSync(path.join(tmp, n), { recursive: true });
+      fs.writeFileSync(path.join(tmp, n, "SKILL.md"), "x");
+    }
+    fs.mkdirSync(path.join(tmp, "scripts")); // 不是技能（没有 SKILL.md）
+    const withSkills = (skills) => ({ ...cfg, brain: { ...cfg.brain, skills } });
+    assert.equal(skillOverrides(cfg, roots), null, "不写：不生成");
+    assert.equal(skillOverrides(withSkills("my-skill"), roots), null, "写成字符串当没写，不能把技能全关了");
+    const none = skillOverrides(withSkills([]), roots);
+    for (const n of ["my-skill", "video-topic", "docx", "local-skill", "simplify", "dataviz"]) assert.equal(none[n], "off", n);
+    assert.ok(!("scripts" in none) && !("synced" in none) && !("proj" in none));
+    const some = skillOverrides(withSkills(["my-skill", "simplify"]), roots);
+    assert.ok(!("my-skill" in some) && !("simplify" in some), "点名的不关（用户目录里的、Claude Code 自带的都算）");
+    assert.equal(some["video-topic"], "off");
+    assert.deepEqual(skillOverrides(withSkills([]), [path.join(tmp, "不存在")]).simplify, "off", "技能目录不存在也不出错");
+    assert.ok(!("docx" in skillOverrides(withSkills(["anthropic-skills:docx"]), roots)), "照着清单里带前缀的名字写也认");
+    // 不传 roots：真的去扫启动目录（cwd）的 .claude/skills
+    fs.mkdirSync(path.join(tmp, "proj", ".claude", "skills", "cwd-skill"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "proj", ".claude", "skills", "cwd-skill", "SKILL.md"), "x");
+    assert.equal(brainSettings({ ...withSkills([]), cwd: path.join(tmp, "proj") }).skillOverrides["cwd-skill"], "off");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  const open = { ...cfg, permissions: { mode: "open" } };
+  assert.equal(brainSettings(open).skillOverrides, undefined, "不写 brain.skills：设置里没有这一项");
+  const lean = { ...open, brain: { ...open.brain, skills: [] }, settings: { skillOverrides: { simplify: "on" } } };
+  const so = brainSettings(lean).skillOverrides;
+  assert.equal(so.simplify, "on", "bot.json 的 settings.skillOverrides 优先");
+  assert.equal(so.dataviz, "off");
+  assert.deepEqual(workerSettings(lean).skillOverrides, { simplify: "on" }, "worker 只有 bot.json 自己写的，不被收窄");
+  assert.equal(brainSettings({ ...cfg, brain: { ...cfg.brain, skills: [] } }).skillOverrides.dataviz, "off", "受限模式的大脑也收窄");
+  assert.equal(workerSettings({ ...cfg, brain: { ...cfg.brain, skills: [] } }).skillOverrides, undefined, "受限模式的 worker 也不被收窄");
 });
 
 test("同名 worker 在两轮之间被重新派出（会话换了）：照样会被要求交接", () => {

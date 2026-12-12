@@ -48,6 +48,8 @@ Write a private template at `$BOTS_HOME/.templates/<name>/`:
 
 Schedule syntax: `"daily HH:MM"`, `"weekly mon HH:MM"`, `"every 6h"`, `"every 30m"`.
 
+Keep the brain's startup small, because it is re-read on every call: add `"mcp": []` to `brain` unless the brain itself needs an MCP server, and `"skills": [...]` with only the skills the brain loads itself (`[]` if the persona just tells workers which skill to load). Workers keep everything.
+
 **`CLAUDE.md`** (the persona). Keep `@PROTOCOL.md` on the line after the title. Sections:
 
 - **Who you are**: one paragraph: the job, who it's for, and what it is *not* responsible for.

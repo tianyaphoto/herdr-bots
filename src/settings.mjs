@@ -3,6 +3,7 @@
 // 用 dontAsk：白名单外的操作直接拒绝，不弹批准框，所以 bot 永远不会卡在“等人点”上。
 // 这是安全边界：bot 会读网页、评论这类外来文字，里面可能藏着指令。
 // 例外：bot.json 写 "permissions": { "mode": "open" } 就不设边界，见 isOpen。
+import fs from "node:fs";
 import path from "node:path";
 import { CLI, CLAUDE, HOME, BOTS_HOME, botDir, internal, expandHome, PROTOCOL_FILES, mcpFile } from "./paths.mjs";
 import { guardHooks } from "./guard.mjs";
@@ -150,8 +151,58 @@ export function messageBlocked(fromCfg, toCfg) {
   return null;
 }
 
+// ---- 大脑的开机包减肥：工具说明和技能清单每次调用都要重读一遍，worker 不受影响 ----
+// 无人值守的大脑用不上的内置工具（一万多次大脑调用里几乎没出现过），有的还会把它卡住（计划模式等人批）或绕开框架
+// （子代理不算进 worker 上限和用量，协议只许用 bot worker 派活；定时归 bot.json 的 schedule 管）。
+// 禁掉以后工具说明不进开机包，实测省约 9 千 token。某个 bot 确实要用，写 brain.keepTools: ["Agent"]。
+export const BRAIN_UNUSED_TOOLS = ["Agent", "Workflow", "NotebookEdit", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "EnterPlanMode", "ExitPlanMode", "EnterWorktree", "ExitWorktree", "ReportFindings"];
+
+// Claude Code 自带的技能不在 ~/.claude/skills 里，扫目录扫不到。新版本多出来的不在这张表里，只是照旧列着。
+const BUNDLED_SKILLS = ["claude-api", "claude-approvals", "claude-in-chrome", "code-review", "dataviz", "debug", "fewer-permission-prompts", "init", "keybindings-help", "loop", "plugin-authoring", "review", "run", "schedule", "security-review", "ship", "simplify", "steward", "update-config", "workflow-authoring"];
+const ls = (dir) => {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+const skillsIn = (dir) => ls(dir).filter((n) => fs.existsSync(path.join(dir, n, "SKILL.md")));
+// 这个会话会加载技能的目录：用户的（含 claude.ai 同步下来的，多一层目录）、bot 家目录的、启动目录的（bot.json 写了 cwd 时）。
+const skillRoots = (cfg) => {
+  const user = path.join(HOME, ".claude", "skills");
+  const synced = path.join(user, "synced");
+  const project = [...new Set([botDir(cfg.name), workDir(cfg)])].map((d) => path.join(d, ".claude", "skills"));
+  return [user, ...ls(synced).map((d) => path.join(synced, d)), ...project];
+};
+/**
+ * brain.skills（技能名数组）：大脑的技能清单里只留这几个，[] = 一个都不留；不写返回 null，照常全列（一百多个技能约 9 千 token）。
+ * 用的是 Claude Code 的 skillOverrides：它没有“默认全关”的写法，只能扫一遍技能目录，把没点名的逐个写 "off"。插件带的技能不归它管。
+ */
+export function skillOverrides(cfg, roots) {
+  const keep = cfg.brain?.skills;
+  if (!Array.isArray(keep)) return null;
+  const names = [...(roots ?? skillRoots(cfg)).flatMap(skillsIn), ...BUNDLED_SKILLS];
+  // 同步来的技能在清单里显示成“anthropic-skills:名字”，照着那个写也认
+  const kept = (n) => keep.some((k) => k === n || String(k).endsWith(`:${n}`));
+  return Object.fromEntries(names.filter((n) => !kept(n)).map((n) => [n, "off"]));
+}
+// 两种模式的大脑都套一层。bot.json 的 settings.skillOverrides 写了的以它为准。
+function leanBrain(cfg, s) {
+  const off = skillOverrides(cfg);
+  const keep = Array.isArray(cfg.brain?.keepTools) ? cfg.brain.keepTools : []; // 写错当没写，不能让大脑起不来
+  const unused = BRAIN_UNUSED_TOOLS.filter((t) => !keep.includes(t));
+  return {
+    ...s,
+    ...(off ? { skillOverrides: { ...off, ...s.skillOverrides } } : {}),
+    permissions: { ...s.permissions, deny: [...new Set([...s.permissions.deny, ...unused])] }, // 受限模式本来就禁 Agent、NotebookEdit
+  };
+}
+
 export function brainSettings(cfg) {
-  if (isOpen(cfg)) return openSettings(cfg);
+  return leanBrain(cfg, isOpen(cfg) ? openSettings(cfg) : closedBrainSettings(cfg));
+}
+
+function closedBrainSettings(cfg) {
   const p = cfg.permissions ?? {};
   return {
     ...(cfg.settings ?? {}),
