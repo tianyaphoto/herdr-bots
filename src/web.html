@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Bots</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1c1b19; --muted: #6d6a64; --line: #e4e1da;
+    --accent: #1f5fd1; --accent-ink: #ffffff; --need: #c8372d; --ok: #1d7f52; --soft: #efede8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --card: #1f1f1d; --ink: #ecebe7; --muted: #9c9992; --line: #32312e; --accent: #6ea0ff; --accent-ink: #0d1320; --need: #f0655a; --ok: #4fbf8b; --soft: #292826; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px 14px calc(28px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 2px 4px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 22px 2px 8px; display: flex; gap: 6px; align-items: center; }
+  .count { background: var(--need); color: #fff; border-radius: 9px; padding: 0 7px; font-size: 12px; line-height: 18px; }
+  .count.zero { background: var(--soft); color: var(--muted); }
+  .stamp { color: var(--muted); font-size: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
+  .who { color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
+  .title { font-weight: 600; font-size: 17px; line-height: 1.35; margin: 4px 0 8px; overflow-wrap: anywhere; }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; color: var(--ink); margin: 0 0 10px; }
+  .body.folded { max-height: 9.2em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+  button { font: inherit; color: var(--ink); background: var(--soft); border: 1px solid transparent; border-radius: 10px; min-height: 44px; padding: 8px 14px; cursor: pointer; }
+  button:active { filter: brightness(0.94); }
+  button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button.quiet { background: transparent; color: var(--muted); padding: 8px 10px; }
+  button.link { background: transparent; color: var(--accent); min-height: 32px; padding: 2px 0; }
+  .options { display: grid; gap: 8px; margin-bottom: 10px; }
+  .options button { text-align: left; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .tag { font-size: 12px; font-weight: 600; opacity: 0.9; white-space: nowrap; }
+  textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; resize: vertical; min-height: 44px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .row .grow { flex: 1; }
+  .bot-head { display: flex; gap: 10px; align-items: center; }
+  .avatar { font-size: 26px; line-height: 1; }
+  .bot-name { font-weight: 600; }
+  .status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.working { background: var(--ok); } .dot.blocked, .dot.down, .dot.error { background: var(--need); }
+  .now { font-size: 14px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
+  .reports { margin: 8px 0 0; padding: 0; list-style: none; }
+  .reports button { width: 100%; text-align: left; background: transparent; padding: 8px 0; border-top: 1px solid var(--line); border-radius: 0; color: var(--ink); font-size: 15px; }
+  .empty { color: var(--muted); text-align: center; padding: 18px 0 6px; font-size: 15px; }
+  #toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 20px; font-size: 14px; opacity: 0; transition: opacity 0.18s; pointer-events: none; max-width: 86vw; }
+  #toast.on { opacity: 1; }
+  #sheet { position: fixed; inset: 0; background: var(--bg); overflow: auto; display: none; padding: 12px 16px calc(28px + env(safe-area-inset-bottom)); }
+  #sheet.on { display: block; }
+  #sheet pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.6 inherit; max-width: 640px; margin: 8px auto; }
+  #sheet .bar { max-width: 640px; margin: 0 auto; display: flex; justify-content: flex-end; position: sticky; top: 0; }
+  @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Bots</h1><span class="stamp" id="stamp"></span></header>
+  <div id="app"></div>
+</main>
+<div id="sheet" role="dialog" aria-modal="true"><div class="bar"><button id="sheet-close"></button></div><pre id="sheet-text"></pre></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+// 令牌已经换成 cookie：把它从地址栏里拿掉，免得截图、分享时带出去
+if (location.search) history.replaceState(null, "", location.pathname);
+
+const ZH = navigator.language.toLowerCase().startsWith("zh");
+const T = ZH ? {
+  needs: "等你处理", snoozed: "已推迟", bots: "Bots", none: "现在没有要你拍板的事。", recommended: "推荐", approve: "批准", reject: "拒绝",
+  note: "批注（可不写）", s1: "推迟 1 天", s3: "3 天", unsnooze: "取消推迟", more: "展开全文", send: "发送", say: (n) => `给 ${n} 留言`, sent: "留言已送到", decided: "已答复", snoozedOk: "已推迟",
+  failed: "没成功：", close: "关闭", updated: "更新于 ", workers: (n) => `${n} 个 worker`, today: (x) => `今天 $${x}`, unread: "未读报告", offline: "连不上电脑",
+  status: { working: "在干活", idle: "闲着", done: "闲着", blocked: "在等你", error: "出错了", asleep: "睡着（有事会醒）", off: "已停用", down: "没在跑", starting: "启动中" },
+} : {
+  needs: "Needs you", snoozed: "Snoozed", bots: "Bots", none: "Nothing is waiting for you.", recommended: "Recommended", approve: "Approve", reject: "Reject",
+  note: "Note (optional)", s1: "Snooze 1 day", s3: "3 days", unsnooze: "Unsnooze", more: "Show all", send: "Send", say: (n) => `Message ${n}`, sent: "Message delivered", decided: "Answered", snoozedOk: "Snoozed",
+  failed: "Failed: ", close: "Close", updated: "Updated ", workers: (n) => `${n} worker(s)`, today: (x) => `$${x} today`, unread: "Unread reports", offline: "Can't reach the computer",
+  status: { working: "working", idle: "idle", done: "idle", blocked: "waiting for you", error: "error", asleep: "asleep (wakes on events)", off: "disabled", down: "not running", starting: "starting" },
+};
+document.documentElement.lang = ZH ? "zh" : "en";
+
+// 所有文字都用 textContent 放进去：待批正文、报告是 bot 写的，可能抄了网页上的东西
+// 条件不成立的子节点写成 false / null：放进去之前滤掉（直接 append 会显示成 "false"）
+const put = (n, ...kids) => n.append(...kids.flat().filter((k) => k != null && k !== false));
+const el = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === "class" ? (n.className = v) : k === "on" ? Object.entries(v).forEach(([e, f]) => n.addEventListener(e, f)) : k.includes("-") ? n.setAttribute(k, v) : (n[k] = v);
+  put(n, ...kids);
+  return n;
+};
+const $ = (id) => document.getElementById(id);
+let toastTimer;
+const toast = (text) => { $("toast").textContent = text; $("toast").classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("on"), 2600); };
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(j.error || r.status);
+  return j;
+}
+// 点了按钮：先锁住这张卡片，成功了刷新，失败了说清楚并放开
+async function act(card, text, fn) {
+  const buttons = [...card.querySelectorAll("button")];
+  buttons.forEach((b) => (b.disabled = true));
+  try { await fn(); toast(text); await refresh(true); }
+  catch (e) { toast(T.failed + e.message); buttons.forEach((b) => (b.disabled = false)); }
+}
+
+const drafts = {}; // 没发出去的字：重画页面时放回去
+function field(key, placeholder) {
+  return el("textarea", { rows: 1, placeholder, value: drafts[key] ?? "", "aria-label": placeholder, on: { input: (e) => (drafts[key] = e.target.value) } });
+}
+
+function approvalCard(bot, a) {
+  const key = `a:${bot.name}/${a.id}`;
+  const note = field(key, T.note);
+  const body = el("p", { class: "body" + (a.body.length > 320 ? " folded" : ""), textContent: a.body });
+  const card = el("section", { class: "card" });
+  const decide = (extra) => act(card, T.decided, async () => { await post("/api/decide", { bot: bot.name, id: a.id, text: note.value, ...extra }); delete drafts[key]; });
+  const snooze = (days) => act(card, days ? T.snoozedOk : T.unsnooze, () => post("/api/snooze", { bot: bot.name, id: a.id, days }));
+  put(card,
+    el("div", { class: "who" }, el("span", { textContent: `${bot.avatar} ${bot.title}` }), el("span", { textContent: a.created })),
+    el("div", { class: "title", textContent: a.title }),
+    body,
+    a.body.length > 320 && el("button", { class: "link", textContent: T.more, on: { click: (e) => { body.classList.remove("folded"); e.target.remove(); } } }),
+    a.options.length > 0 && el("div", { class: "options" }, a.options.map((o) => {
+      const rec = o === a.recommended;
+      return el("button", { class: rec ? "primary" : "", on: { click: () => decide({ option: o }) } }, el("span", { textContent: o }), rec && el("span", { class: "tag", textContent: T.recommended }));
+    })),
+    note,
+    a.snoozedUntil
+      ? el("div", { class: "row" }, el("button", { textContent: T.unsnooze, on: { click: () => snooze(0) } }))
+      : el("div", { class: "row" },
+          a.options.length === 0 && el("button", { class: "primary", textContent: T.approve, on: { click: () => decide({ ok: true }) } }),
+          el("button", { textContent: T.reject, on: { click: () => decide({ ok: false }) } }),
+          el("span", { class: "grow" }),
+          el("button", { class: "quiet", textContent: T.s1, on: { click: () => snooze(1) } }),
+          el("button", { class: "quiet", textContent: T.s3, on: { click: () => snooze(3) } })),
+  );
+  return card;
+}
+
+async function openReport(bot, r) {
+  try {
+    const j = await (await fetch(`/api/report?bot=${encodeURIComponent(bot.name)}&id=${encodeURIComponent(r.id)}`)).json();
+    if (!j.ok) throw new Error(j.error);
+    $("sheet-text").textContent = j.text;
+    $("sheet").classList.add("on");
+    $("sheet-close").focus();
+    post("/api/seen", { bot: bot.name, ids: [r.id] }).then(() => refresh(true)).catch(() => {});
+  } catch (e) { toast(T.failed + e.message); }
+}
+
+function botCard(bot) {
+  const key = `m:${bot.name}`;
+  const msg = field(key, T.say(bot.title));
+  const card = el("section", { class: "card" });
+  const meta = [T.status[bot.status] || bot.status, bot.workers ? T.workers(bot.workers) : null, bot.todayUsd != null ? T.today(bot.todayUsd < 10 ? bot.todayUsd.toFixed(2) : Math.round(bot.todayUsd)) : null].filter(Boolean).join(" · ");
+  put(card,
+    el("div", { class: "bot-head" }, el("span", { class: "avatar", textContent: bot.avatar }), el("div", {}, el("div", { class: "bot-name", textContent: bot.title }), el("div", { class: "status" }, el("span", { class: `dot ${bot.status}` }), el("span", { textContent: meta })))),
+    bot.now && el("p", { class: "now", textContent: bot.now }),
+    bot.reports.length > 0 && el("ul", { class: "reports", "aria-label": T.unread }, bot.reports.map((r) => el("li", {}, el("button", { textContent: r.title, on: { click: () => openReport(bot, r) } })))),
+    el("div", { class: "row" }, el("div", { class: "grow" }, msg), el("button", { class: "primary", textContent: T.send, on: { click: () => {
+      if (!msg.value.trim()) return msg.focus();
+      act(card, T.sent, async () => { await post("/api/send", { bot: bot.name, text: msg.value }); delete drafts[key]; });
+    } } })),
+  );
+  return card;
+}
+
+let last = "";
+async function refresh(force = false) {
+  let state;
+  try {
+    const r = await fetch("/api/state");
+    if (!r.ok) throw new Error(r.status);
+    state = await r.json();
+  } catch { $("stamp").textContent = T.offline; return; }
+  $("stamp").textContent = T.updated + new Date(state.now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const sig = JSON.stringify(state.bots);
+  const typing = ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
+  // 没变化、或正在打字（别把光标弄丢）就不重画；刚点完按钮的那次一定重画：卡片要解锁、发出去的字要清掉
+  if (!force && (sig === last || typing)) return;
+  last = sig;
+  const pending = [], snoozed = [];
+  for (const b of state.bots) for (const a of b.approvals) (a.snoozedUntil ? snoozed : pending).push(approvalCard(b, a));
+  const title = (text, n, need) => el("h2", {}, text, el("span", { class: "count" + (n && need ? "" : " zero"), textContent: n }));
+  $("app").replaceChildren(
+    title(T.needs, pending.length, true), ...(pending.length ? pending : [el("div", { class: "empty", textContent: T.none })]),
+    ...(snoozed.length ? [title(T.snoozed, snoozed.length, false), ...snoozed] : []),
+    title(T.bots, state.bots.length, false), ...state.bots.map(botCard),
+  );
+  document.title = pending.length ? `(${pending.length}) Bots` : "Bots";
+}
+$("sheet-close").textContent = T.close;
+$("sheet-close").addEventListener("click", () => $("sheet").classList.remove("on"));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("sheet").classList.remove("on"); });
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

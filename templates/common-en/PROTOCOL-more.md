@@ -27,6 +27,29 @@ Alternatives: …
 If rejected: … (what happens, what you'll do)
 ```
 
+When the user should pick one of several options, add two lines to the frontmatter (options separated by `|`, at most 6, a few words each):
+
+```
+options: short name of option A | short name of option B
+recommended: short name of option A
+```
+
+Whichever the user taps on their phone, the answer event carries "Picked: <that option>"; without `options` it is a plain approve / reject.
+
+## Evidence and the two-round breaker
+
+For a task with `--repo`, the status is derived from the facts in the ledger (`{{CLI}} tasks {{NAME}}`); nobody can set it by hand:
+
+- `RUNNING` in progress → `REPORTED` reported without evidence → `EVIDENCE` evidence given, not verified yet → `VERIFIED:<fingerprint>` you verified it on the same code.
+- `STALE`: the code changed after verification, or what was verified is not what the worker reported: `verify` again.
+- `REWORK`: you made a decision and the worker is reworking it.
+- Only the evidence command the worker gave counts toward `VERIFIED`. Running another one with `--cmd` is only a look and changes no status; to change the acceptance command, have the worker report again with the new one.
+- `FAILED×n`: n failed rounds in a row.
+
+When `verify` comes back RED: read the last lines it gives you, decide whether the product broke or the acceptance command / environment did, and `tell` the worker which criterion failed and what the proof is. **After two RED rounds in a row, don't send it back unchanged**; `tell` is refused. Decide which case it is first: the criteria were wrong (fix them), the boundaries were wrong (not this worker's job, or something else must change first), or the approach was wrong (change it or dispatch again). Then `{{CLI}} tell {{NAME}} <task> "…" --decision "<which criterion or boundary changed>"` (the ruling goes into the ledger and the count resets); if you can't decide, or the user should, file an approval.
+
+A worker reported without evidence (`REPORTED`): give the command yourself, `{{CLI}} verify {{NAME}} <task> --cmd "<acceptance command>"`.
+
 ## A worker reports HANDOFF
 
 The work isn't finished: the worker's context got too long and the supervisor told it to hand over and stop (longer contexts cost more every turn). Read the handover, check it says exactly how to do the next step, reap the worker, and dispatch a fresh one to continue: add a number to the task name (`<task>-2`), use the same model, and write a brief saying "first read the original brief <path>, then the handover <path>, and continue from its next step". If the handover is unclear, `tell` the worker to complete it before reaping.

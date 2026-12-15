@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
-import { BOTS_HOME, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, NODE, CLI, HERDR_APP } from "./paths.mjs";
+import { BOTS_HOME, botDir, internal, brainName, isWorkerOf, taskOf, SUPERVISOR_FILE, SERVE_FILE, SERVE_TERMINAL, NODE, CLI, HERDR_APP } from "./paths.mjs";
 import * as store from "./store.mjs";
 import { decide, inQuiet, rotateLine, handoffTokens, reapSilentHours, MIN, IDLE } from "./policy.mjs";
 import { writeSettings } from "./provision.mjs";
@@ -13,6 +13,8 @@ import { startTidy, TIDY_TASK } from "./memory.mjs";
 import { tr } from "./i18n.mjs";
 import * as usage from "./usage.mjs";
 import { fail } from "./fail.mjs";
+import { describeEvent, inlineEvents, renderBrief } from "./brief.mjs";
+import { reap } from "./worker.mjs";
 
 // ---------------- 执行 ----------------
 
@@ -28,24 +30,6 @@ export function notifyMac(title, body, quietHours) {
 
 const randomId = (p) => p + crypto.randomBytes(16).toString("hex");
 
-/** 收件箱文件名（YYYYMMDD-HHMM-<kind>.md）→ 一句人话，文件名放括号里方便大脑去读。 */
-export function describeEvent(file, lang) {
-  const L = tr(lang);
-  // 同一分钟同名事件会加 -2、-3 后缀；只去掉一位数的，免得把任务名里的数字（s-50678901）也去掉
-  const kind = file.replace(/\.md$/, "").replace(/^\d{8}-\d{4}-/, "").replace(/-\d$/, "");
-  const m = (re) => kind.match(re)?.[1];
-  const what =
-    kind === "user-message" ? L.evUser
-    : kind === "approved" ? L.evApproved
-    : kind === "rejected" ? L.evRejected
-    : kind === "feedback" ? L.evFeedback
-    : m(/^worker-(.+)$/) ? L.evWorker(m(/^worker-(.+)$/))
-    : m(/^bot-message-(.+)$/) ? L.evBot(m(/^bot-message-(.+)$/))
-    : m(/^schedule-(.+)$/) ? L.evSchedule(m(/^schedule-(.+)$/))
-    : kind;
-  return lang === "en" ? `${what} (${file})` : `${what}（${file}）`;
-}
-
 const eventList = (cfg, files) =>
   files.slice(0, 6).map((f) => describeEvent(f, cfg.lang)).join(cfg.lang === "en" ? "; " : "、") + (files.length > 6 ? tr(cfg.lang).wakeMore(files.length) : "");
 
@@ -55,13 +39,13 @@ function bootPrompt(cfg, reason) {
   return tr(cfg.lang).boot(cfg.title || cfg.name, reason);
 }
 
-function startBrain(cfg, rt, reason, { resume = null, files = [] } = {}) {
+function startBrain(cfg, rt, reason, { resume = null, files = [], workers = [] } = {}) {
   writeSettings(cfg);
   const name = brainName(cfg.name);
   const L = tr(cfg.lang);
   // 每个新会话自己定会话 id，守护进程才找得到它的记录（算上下文多长、睡醒接着用）
   const sid = resume || crypto.randomUUID();
-  const prompt = resume ? L.wakeResume(files.length, eventList(cfg, files)) : bootPrompt(cfg, reason);
+  const prompt = resume ? `${L.wakeResume(files.length, eventList(cfg, files))}\n${inlineEvents(cfg.name, files, cfg.lang)}` : `${bootPrompt(cfg, reason)}\n\n${renderBrief(cfg.name, { lang: cfg.lang, workers })}`; // 简报：大脑不用再一样样去查收件箱、worker、任务、待批
   const argv = claudeArgv(cfg, "brain", { model: cfg.brain.model, effort: cfg.brain.effort, title: `bot ${cfg.name}`, prompt, session: resume ? { resume: sid } : { id: sid } });
   if (!resume) {
     rt.sessionId = sid;
@@ -93,7 +77,29 @@ function renameSpace(cfg, rt) {
   } catch {} // Herdr 窗口没开就下次再试
 }
 
-export function apply(cfg, rt, actions, { brain } = {}) {
+const nap = new Int32Array(new SharedArrayBuffer(4));
+const pause = (ms) => Atomics.wait(nap, 0, 0, ms);
+const QUIT_WAIT_MS = 10000;
+
+/**
+ * 结束大脑：闲着的先敲 /exit 让 Claude Code 自己退出（直接 kill 常来不及注销 Remote Control，
+ * 手机上留下连不上的旧会话），等不到再杀。用 keys 不用 send：send 会把文字包成消息，不当斜杠命令。
+ */
+export function endBrain(address) {
+  try {
+    const info = hc.get(address);
+    if (info?.state === "live" && IDLE.has(info.status?.state)) {
+      hc.keys(address, "ctrl+u", "/", "e", "x", "i", "t"); // ctrl+u 先清掉输入框里没发的草稿
+      pause(300); // 等斜杠命令菜单出来，回车才选中 /exit
+      hc.keys(address, "enter");
+      const end = Date.now() + QUIT_WAIT_MS;
+      while (hc.get(address)?.state === "live" && Date.now() < end) pause(250);
+    }
+  } catch {} // 敲不进去、查不到：照旧杀
+  hc.killAndRemove(address);
+}
+
+export function apply(cfg, rt, actions, { brain, workers = [] } = {}) {
   const name = cfg.name;
   const L = tr(cfg.lang);
   for (const a of actions) {
@@ -104,21 +110,22 @@ export function apply(cfg, rt, actions, { brain } = {}) {
           store.log(name, `fire ${a.items.map((i) => i.id).join(",")}`);
           break;
         case "start":
-          startBrain(cfg, rt, a.reason, { resume: a.resume, files: a.files });
+          startBrain(cfg, rt, a.reason, { resume: a.resume, files: a.files, workers });
           store.log(name, `start brain (${a.resume ? `resume ${a.resume}` : a.reason}) -> ${rt.brainAddress}`);
           break;
         case "sleep":
-          if (brain) hc.killAndRemove(brain.address);
+          if (brain) endBrain(brain.address);
           store.appendState(name, L.stSleep(a.reason));
           store.log(name, `sleep: ${a.reason}`);
           break;
         case "kill-brain":
-          if (brain) hc.killAndRemove(brain.address);
+          if (brain) endBrain(brain.address);
           store.appendState(name, L.stKill(a.reason));
           store.log(name, `kill brain: ${a.reason}`);
           break;
         case "wake": {
-          hc.send(brain.address, L.wake(a.files.length, a.fresh.length, eventList(cfg, a.files)));
+          // 新事件的原文跟在通知后面：大脑不用为了看一句 READY 再花一轮去读文件
+          hc.send(brain.address, [L.wake(a.files.length, a.fresh.length, eventList(cfg, a.files)), inlineEvents(name, a.fresh, cfg.lang)].filter(Boolean).join("\n"));
           store.log(name, `wake ${a.files.length} (${a.fresh.length} new)`);
           break;
         }
@@ -144,8 +151,7 @@ export function apply(cfg, rt, actions, { brain } = {}) {
             store.log(name, `reap skipped ${a.worker.name}: label bot.name=${info.labels["bot.name"]}`);
             break;
           }
-          hc.killAndRemove(a.worker.address);
-          store.appendState(name, L.stReapAuto(a.worker.name, a.reason));
+          reap(name, a.worker, L.stReapAuto(a.worker.name, a.reason));
           store.log(name, `reap ${a.worker.name}: ${a.reason}`);
           break;
         }
@@ -165,7 +171,7 @@ export function apply(cfg, rt, actions, { brain } = {}) {
 /** 给左栏插件看的快照。 */
 export function writeUiState(cfg, rt, { brain, workers, inbox, ctx = 0, spend = null }) {
   const name = cfg.name;
-  const pending = store.approvals(name).filter((a) => a.status === "pending");
+  const pending = store.pendingApprovals(name);
   const out = store.outbox(name);
   const state = {
     name,
@@ -292,7 +298,7 @@ export function tickBot(name, terminals, now = Date.now()) {
     store.log(name, `usage scan failed: ${e.message}`);
   }
   const { actions, rt } = decide({ cfg, rt: prev, brain, brainInfo, workers, inbox, now, stateMtime, activityMtime, ctx, workerCtx, workerSids, workerActiveMs, usageToday: spend?.todayUsd ?? 0 });
-  apply(cfg, rt, actions, { brain });
+  apply(cfg, rt, actions, { brain, workers });
   // 记忆整理会话也在 bot 家目录里起，同样会被首次运行的框拦住：没人点就一直挂着，夜里的整理也不会再起
   if (isOpen(cfg)) {
     for (const t of [brain, workers.find((w) => w.state === "live" && w.name === `${name}-${TIDY_TASK}`)]) {
@@ -332,19 +338,24 @@ export function restartBrain(name, { force = false, reason } = {}) {
       rt.restartReason = reason || tr(store.loadConfig(name).lang).reasonRestart;
       store.saveRuntime(name, rt);
     }
-    if (brain) hc.killAndRemove(brain.address);
+    if (brain) endBrain(brain.address);
     return tickBot(name, hc.ls({ all: true })).map((a) => a.type);
   });
 }
 
-export function tick(only) {
+// beat：守护进程传 heartbeat，每个 bot 前都报一次活（一轮里几个大脑一起结束，可能要几十秒）
+export function tick(only, beat = () => {}) {
   const unlock = lock();
   if (!unlock) return { skipped: "另一轮还在跑" };
   try {
     const terminals = hc.ls({ all: true });
+    if (!only) ensureServe(terminals);
     const result = {};
     for (const name of only ? [only] : store.listBots()) {
       unlock.touch(); // 一个 bot 可能要几十秒（起终端、发消息），别让别的进程以为锁过期
+      try {
+        beat();
+      } catch {}
       try {
         result[name] = tickBot(name, terminals).map((a) => a.type);
       } catch (e) {
@@ -357,6 +368,21 @@ export function tick(only) {
     return result;
   } finally {
     unlock();
+  }
+}
+
+// 手机网页（bot serve on 开的）：和大脑一样放在 hc 终端里，没了就拉起来。
+let serveStartedMs = 0;
+function ensureServe(terminals, now = Date.now()) {
+  try {
+    const cfg = store.readJson(SERVE_FILE, null);
+    if (!cfg?.enabled || terminals.some((t) => t.state === "live" && t.name === SERVE_TERMINAL)) return;
+    if (now - serveStartedMs < 5 * MIN) return; // 一起来就退（比如端口被占）：别每 20 秒拉一次
+    serveStartedMs = now;
+    for (const t of terminals) if (t.name === SERVE_TERMINAL) hc.killAndRemove(t.address); // 退出了的旧记录占着名字
+    hc.run(["/usr/bin/env", `BOTS_HOME=${BOTS_HOME}`, NODE, CLI, "serve"], { name: SERVE_TERMINAL, cwd: BOTS_HOME, parent: false, notify: false });
+  } catch (e) {
+    console.error("bot serve 没拉起来：", e.message);
   }
 }
 
@@ -393,7 +419,7 @@ export async function supervise(intervalSec) {
     }
     let r = {};
     try {
-      r = tick();
+      r = tick(undefined, heartbeat);
     } catch (e) {
       console.error(new Date().toLocaleTimeString(), "tick 失败：", e.message); // hc 偶尔超时：下一轮再来，别让进程退出
     }

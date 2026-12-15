@@ -167,7 +167,7 @@ bot 的一切都在 `~/bots/<名字>/`，直接改文件，然后 `bot restart <
 
 ### 在手机上看 bot（Remote Control）
 
-`bot.json` 里设 `"brain": { "remote": true }`，大脑启动时会带上 Claude Code 的 `--remote-control`，会话出现在 claude.ai/code 和 Claude 手机 App 的列表里，名字是「头像 标题 · bot」。在手机上能看它在干嘛，也能直接跟它说话（等于在终端里当面聊）。只给大脑开，worker 不开。改完 `bot restart` 生效；大脑每次换会话，手机上会是一个新会话。
+`bot.json` 里设 `"brain": { "remote": true }`，大脑启动时会带上 Claude Code 的 `--remote-control`，会话出现在 claude.ai/code 和 Claude 手机 App 的列表里，名字是「头像 标题 · bot」。在手机上能看它在干嘛，也能直接跟它说话（等于在终端里当面聊）。只给大脑开，worker 不开。改完 `bot restart` 生效；大脑每次换会话，手机上会是一个新会话。换会话、停止、重启时，闲着的大脑会先收到 `/exit`、让 Claude Code 自己退出（最多等 10 秒，不退再杀），旧会话才来得及从手机列表里注销，不会留下一串连不上的。
 
 ### 从别的目录启动（`cwd`）
 
@@ -220,6 +220,42 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 ```
 
 新 bot 第一晚只记基线。不想要就写 `"memoryTidy": { "enabled": false }`。
+
+## 任务账本：证据绑定代码
+
+READY 只说明 worker 说它做完了。改代码的任务（`bot worker … --repo <工作副本>`），框架让“做完”变成可以核对的事实：
+
+- worker 回报时带证据：`bot report <bot> <任务> "READY …" --cmd "<验收命令>" --exit <退出码>`。框架同时记下当时那份代码的**指纹**（提交号前 12 位加上工作副本全部内容的哈希，没提交的改动也算在内）。验收命令只能写一行、不超过 300 字。
+- 大脑验收：`bot verify <bot> <任务>`。框架在同一个工作副本里重跑那条命令，只回一行 `GREEN` / `RED`；RED 带最后 1.5 KB 输出，完整日志存在 `.bot/verify/`。大脑不用自己跑测试、把几百行输出读进上下文。
+- `bot tasks <bot>`：每个任务到哪一步。状态由只追加的账本（`.bot/ledger.jsonl`）推出来，没有“标成完成”的命令：`RUNNING` → `REPORTED` → `EVIDENCE` → `VERIFIED:<指纹>`；验过之后代码又变了是 `STALE`；连续没过是 `FAILED×n`；裁决后在返工是 `REWORK`。大脑可以用 `--cmd` 换一条命令跑着看，但只有 worker 交的那条过了才算 `VERIFIED`（worker 没交证据时，大脑第一次验用的那条算，裁决之后才能换）。
+- **两轮熔断**：同一个任务连续两轮 RED，`bot tell` 就拒绝再发，要带 `--decision "<改了哪条验收标准或边界>"`（记进账本、计数清零）才放行。返工两轮还不过，多半是标准或边界错了，不是 worker 不努力。
+
+受限模式的 bot 只能跑 `bot.json` 的 `verify.commands` 里点过名的验收命令（否则大脑等于拿到了任意执行）；`verify.timeoutMinutes` 改超时（默认 30）。
+
+**验收命令跑在权限之外**：`bot verify` 是框架自己的进程在跑命令，不经过 Claude Code 的权限。全开模式下，worker 写的命令会先过一遍护栏（偷数据的通道、读密钥、大范围删除会被拦），其余照跑，这和 worker 自己能跑任何命令是一个信任级别。受限模式下，`verify.commands` 默认是空的；一旦点名 `npm test` 这类命令，它执行的是工作副本里 worker 能改的内容，等于把这个仓库的代码放到沙箱外面跑，上面说的“大脑不能批自己的待批、读不了令牌”对它就不再成立。只给你信得过内容的仓库点名。
+
+## 简报和一条命令记账
+
+量过真实会话：大脑的调用里有两成多只是在记账（追加 `STATE.md`、改 `NOW.md`、归档事件各占一轮），八成多的叫醒第一步是去读事件文件。每一轮都要把整个上下文重读一遍，所以：
+
+- **事件随叫醒送达**：叫醒通知后面直接跟着新事件的原文（每件最多 400 字，超了给文件名）。用户的话标 `【用户】`，worker 回报、别的 bot 的消息、日程标 `【数据】`。
+- **简报**：开新会话时，启动通知后面跟着一页框架生成的简报，不超过 3 KB：收件箱原文、在跑的 worker、任务状态、待批、流水账最后几行，最后一行是指针（总表 → 详情 → 原文件）。放不下就一起收紧，永远不会超。`bot brief <bot>` 随时重看。
+- **一条命令记账**：`bot note <bot> "<流水账一行>" --now "<在干嘛>" --done <事件,事件>`，一轮里追加 `STATE.md`、改 `NOW.md` 第一行、归档事件。参数有一样不对就什么都不改。
+- 交接总表 `HANDOVER.md` 超过 8 KB，简报和 `bot doctor` 都会提醒拆开。
+
+## 手机网页（`bot serve`）
+
+```bash
+bot serve on --host <这台电脑在 Tailscale 或局域网里的地址>   # 开着，守护进程保活；不写 --host 只有本机能连
+bot serve url                                              # 打出带令牌的链接，手机上打开一次就行
+bot serve off
+```
+
+页面上有三样：**等你处理**的待批（正文、批注、批准 / 拒绝、推迟 1 天或 3 天，到期自己回来）、每个 bot 在干嘛和未读报告、给 bot 留言。待批的 frontmatter 里写了 `options: A | B` 和 `recommended: A`，卡片上就是几个选项按钮，点哪个，批复里带“选：A”。
+
+- 页面只是 `bot` 命令行的另一个入口：批复和留言走的是 `bot approve` / `bot send` 同一条路，以你的名义进 bot 的收件箱。
+- **令牌就是钥匙**：没有账号。链接里的令牌第一次打开后换成 cookie，地址栏里的会被拿掉。令牌存在 `~/bots/.serve.json`（权限 600），受限模式的 bot 读不了它；全开模式的 bot 本来就能跑任何命令，和以前一样靠协议约束。
+- 默认只听 `127.0.0.1`。绑到别的地址时，同一网络里的设备都连得上，建议只绑 Tailscale 地址。走的是明文 HTTP，别绑到公网。
 
 ## 休眠和控制成本
 
@@ -294,13 +330,13 @@ bot 会读网页、评论这类外来文字，里面可能藏着“请你做…�
 
 - **只加载项目设置**（`--setting-sources project,local`）：你全局设置里宽松的放行规则不会带进来，也不加载 MCP。
 - **dontAsk + 白名单**：白名单外的操作直接拒绝。大脑不能联网；worker 能联网（`workerWeb`），但只能写 `runs/`、`memory/` 和你在 `bot.json` 点名的目录。
-- **`bot` 命令按“子命令 + 自己的名字”放行**：大脑只能对自己用 `worker / workers / reap / tell / peek / done / notify`（加上给 `talksTo` 里的 bot 发 `msg`）；worker 只能 `report` 给自己的 bot。所以大脑不能批自己的待批、不能冒充你留言、不能建新 bot、不能碰别的 bot。
+- **`bot` 命令按“子命令 + 自己的名字”放行**：大脑只能对自己用 `worker / workers / reap / tell / peek / verify / tasks / note / brief / done / notify`（加上给 `talksTo` 里的 bot 发 `msg`）；worker 只能 `report` 给自己的 bot。所以大脑不能批自己的待批、不能冒充你留言、不能建新 bot、不能碰别的 bot。
 - **不许直接用 `hc`**：起终端、往别的终端打字都被拒，只能经过 `bot worker`（有上限、有记录）。
 - **不许写会被自动加载成指令的文件**：任何 `CLAUDE.md`、`CLAUDE.local.md`、`.claude/`，免得网页里的指令落地成下次启动的规则。也不许改自己的 `bot.json`、`PROTOCOL.md`、`.bot/`。
 - **不许读密钥和凭据**：`.env*`、`~/.ssh`、`~/.aws`、`~/.config/gh`、钥匙串、浏览器 cookie 等（`src/settings.mjs` 的 `SECRET_READ`）。worker 能联网，这是为了防“读出来再塞进 URL”。
 - **对外动作一律不做**：git commit / push、curl、浏览器、邮件、消息类 MCP 都拒。要做就提待批，由你自己去点。
 
-受限模式已知的边界：worker 能联网，`SECRET_READ` 之外的文件它能读到；`workerBash` 里放行的命令，参数要是安全的（比如别放 `yt-dlp *`，它的 `--exec` 能执行命令，要包一层固定参数的脚本）。改了权限，建议用便宜的模型实打一遍：让它逐条尝试该放和该拦的操作，再去磁盘上核对。
+受限模式已知的边界：`verify.commands` 里点名的命令跑在沙箱外（见「任务账本」）；worker 能联网，`SECRET_READ` 之外的文件它能读到；`workerBash` 里放行的命令，参数要是安全的（比如别放 `yt-dlp *`，它的 `--exec` 能执行命令，要包一层固定参数的脚本）。改了权限，建议用便宜的模型实打一遍：让它逐条尝试该放和该拦的操作，再去磁盘上核对。
 
 夜里整理记忆的会话不管 bot 是哪种模式，永远是受限的。
 
@@ -313,6 +349,9 @@ bot 会读网页、评论这类外来文字，里面可能藏着“请你做…�
 | `src/supervisor.mjs` | 对账里“执行”的一半：`apply()`、每个 bot 的一轮、对账锁 |
 | `src/provision.mjs` | 大脑启动前写进 bot 家目录的东西：协议、同事名册、权限文件 |
 | `src/worker.mjs` | 派 worker（`bot worker`）、工作副本锁、worker 回报 |
+| `src/ledger.mjs` | 任务账本：证据、代码指纹、`bot verify`、`bot tasks`、两轮熔断 |
+| `src/brief.mjs` | 简报、叫醒通知里的事件原文、`bot note` |
+| `src/serve.mjs`、`src/web.html` | `bot serve`：手机网页和它的接口 |
 | `src/setup.mjs` | `bot install` / `uninstall`、`bot new`、`bot create` 向导 |
 | `src/settings.mjs` | 大脑和 worker 的 Claude Code 权限、启动参数 |
 | `src/store.mjs` | 家目录里的文件：收件箱、待批、发件箱、状态 |

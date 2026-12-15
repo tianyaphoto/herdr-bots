@@ -42,6 +42,10 @@ export const botDir = (name) => path.join(BOTS_HOME, name);
 export const internal = (name, ...rest) => path.join(botDir(name), ".bot", ...rest);
 export const SUPERVISOR_FILE = path.join(BOTS_HOME, ".supervisor.json");
 export const ENSURE_SCRIPT = path.join(BOTS_HOME, ".ensure-supervisor.sh");
+// 手机网页（bot serve）的设置：{ enabled, host, port, token }。带令牌，受限模式的 bot 不许读
+export const SERVE_FILE = path.join(BOTS_HOME, ".serve.json");
+export const SERVE_TERMINAL = "bots-serve";
+export const SNOOZE_FILE = path.join(BOTS_HOME, ".serve-snooze.json"); // 手机网页上“推迟”的待批：{ "<bot>/<id>": 到期时间 }
 // 框架维护的协议：第一份由人设 @ 导入、每次调用都读；其余是遇到才读的细则。大脑都改不了
 export const PROTOCOL_FILES = ["PROTOCOL.md", "PROTOCOL-more.md"];
 // workers.mcp / brain.mcp 抄出来的 MCP 定义（带密钥）

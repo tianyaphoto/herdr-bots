@@ -140,6 +140,9 @@ export function parseFront(text) {
   return { meta, body: m[2] };
 }
 
+const splitOptions = (s) => String(s ?? "").split("|").map((o) => o.trim()).filter(Boolean).slice(0, 6);
+
+/** 所有待批。options / recommended：frontmatter 里写了 `options: A | B`、`recommended: A` 时，手机网页上是几个选项按钮。 */
 export function approvals(name) {
   const dir = path.join(botDir(name), "approvals");
   if (!fs.existsSync(dir)) return [];
@@ -149,9 +152,13 @@ export function approvals(name) {
     .sort()
     .map((f) => {
       const { meta, body } = parseFront(fs.readFileSync(path.join(dir, f), "utf8"));
-      return { id: f.replace(/\.md$/, ""), file: path.join(dir, f), status: meta.status || "pending", title: meta.title || f, meta, body };
+      return { id: f.replace(/\.md$/, ""), file: path.join(dir, f), status: meta.status || "pending", title: meta.title || f, meta, body, options: splitOptions(meta.options), recommended: (meta.recommended || "").trim() };
     });
 }
+export const pendingApprovals = (name) => approvals(name).filter((a) => a.status === "pending");
+
+/** 用户给 bot 留言（bot send、手机网页都走这里）：进收件箱，算用户本人的话。 */
+export const userMessage = (name, text) => addEvent(name, "user-message", tr(loadConfig(name).lang).userSays(text), { from: "user" });
 
 export function decide(name, id, approved, note = "") {
   const a = approvals(name).find((x) => x.id === id);
@@ -170,15 +177,17 @@ export function decide(name, id, approved, note = "") {
 
 // ---- 发件箱：bot 写给用户的报告；看过的记在 .bot/seen.json ----
 
-export function outbox(name) {
+/** unseen：只要没看过的；limit：最多几份。都在读文件之前筛（网页每几秒要一次，不能把历史报告全读一遍）。 */
+export function outbox(name, { unseen = false, limit = Infinity } = {}) {
   const dir = path.join(botDir(name), "outbox");
   if (!fs.existsSync(dir)) return [];
   const seen = new Set(readJson(internal(name, "seen.json"), []));
   return fs
     .readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
+    .filter((f) => f.endsWith(".md") && !(unseen && seen.has(f)))
     .sort()
     .reverse()
+    .slice(0, limit)
     .map((f) => {
       const file = path.join(dir, f);
       const first = fs.readFileSync(file, "utf8").split("\n").find((l) => l.trim() && !l.startsWith("---")) ?? f;
@@ -193,11 +202,12 @@ export function markSeen(name, ids) {
   writeJson(file, [...seen]);
 }
 
+export const NOW_CHARS = 160; // 左栏和简报只显示这么长；bot note 写的时候也按它截
 /** NOW.md 的第一行非空文字：bot 自己写的“现在在干嘛”。 */
 export function nowLine(name) {
   try {
     const line = fs.readFileSync(path.join(botDir(name), "NOW.md"), "utf8").split("\n").find((l) => l.trim());
-    return (line ?? "").replace(/^#+\s*/, "").slice(0, 160);
+    return (line ?? "").replace(/^#+\s*/, "").slice(0, NOW_CHARS);
   } catch {
     return "";
   }

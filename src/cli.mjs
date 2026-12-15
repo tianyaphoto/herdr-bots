@@ -28,20 +28,25 @@ const HELP = `bot — Herdr 里常驻的 Claude Code bot
   bot tick [bot]                   跑一轮对账（守护进程每 20 秒跑一次）
   bot supervise [--interval 秒]    守护进程本体（由 launchd 拉起，放在 hc 终端里）
   bot install | uninstall          装 / 卸 launchd 守护和左栏插件
+  bot serve [on|off|url] [--host 127.0.0.1] [--port 4310]  手机网页：待批卡片、未读报告、给 bot 留言。on = 开着并由守护进程保活；url = 打出带令牌的链接
 
 brain 专用：
   bot worker <bot> <任务名> --brief <runs/…/brief.md> [--model sonnet] [--effort medium] [--repo <工作副本>]
   bot workers <bot>                列出 worker（带锁着的工作副本）
   bot peers <bot>                  列出能发消息的同事 bot 和职责
   bot reap <bot> <任务名>          收掉一个 worker
-  bot tell <bot> <任务名> <话…>    给自己的 worker 补一句
+  bot tell <bot> <任务名> <话…> [--decision 改了什么]  给自己的 worker 补一句（连续两轮验收没过，要带 --decision 才发得出去）
   bot peek <bot> <任务名> [--lines 60]  看自己的 worker 的屏幕
   bot done <bot> <事件文件名…>     处理完的事件挪进 inbox/done/
+  bot note <bot> <流水账一行…> [--now 在干嘛] [--done 事件,事件]  一轮记完账：追加 STATE.md、改 NOW.md 第一行、归档事件
+  bot brief <bot>                  一页简报（不超过 3 KB）：收件箱原文、worker、任务、待批、流水账最后几行
+  bot tasks <bot> [--all]          每个任务到哪一步（由账本推出：RUNNING / REPORTED / EVIDENCE / VERIFIED / STALE / FAILED）
+  bot verify <bot> <任务名> [--cmd 命令] [--timeout 分钟]  在任务的工作副本里重跑验收命令，回一行 GREEN / RED
   bot notify <bot> <标题> [正文]   给用户弹一条系统通知
   bot usage <bot>                  看自己的用量（复盘用）
 
 worker 专用：
-  bot report <bot> <任务名> <话…>  回报给大脑（进收件箱）
+  bot report <bot> <任务名> <话…> [--cmd 验收命令 --exit 退出码]  回报给大脑（进收件箱）；带证据就连同当时代码的指纹记进账本
 `;
 
 function flags(argv) {
@@ -137,17 +142,6 @@ async function usageReport(names, days) {
   }
   rows.push(`\n合计 ${days} 天约 ${$(sum)}。按 API 价折算（Opus $4/$20、Sonnet $2/$10、Haiku $0.1/$0.5 每百万 token，缓存读 1 折）；订阅额度不按这个扣，只用来比谁花得多。`);
   return rows.join("\n");
-}
-
-// 处理完的事件挪进 inbox/done/：只接受 inbox/ 里已有文件的文件名。
-function done(bot, files) {
-  for (const f of need(files.length ? files : null, "事件文件名")) {
-    const base = path.basename(f);
-    const src = path.join(botDir(bot), "inbox", base);
-    if (!base.endsWith(".md") || !fs.existsSync(src)) fail(`inbox/ 里没有 ${base}`, 2);
-    fs.renameSync(src, path.join(botDir(bot), "inbox", "done", base));
-  }
-  console.log(`已挪进 inbox/done/：${files.map((f) => path.basename(f)).join("、")}`);
 }
 
 async function notify(bot, title, body = "") {
@@ -254,7 +248,7 @@ async function run(argv) {
     }
     case "send": {
       const text = words(1, "要说的话");
-      const f = store.addEvent(mustExist(pos[0]), "user-message", lang(pos[0]).userSays(text), { from: "user" });
+      const f = store.userMessage(mustExist(pos[0]), text);
       console.log(`留好了：${f}`);
       break;
     }
@@ -278,7 +272,32 @@ async function run(argv) {
       (await import("./worker.mjs")).startWorker(mustExist(pos[0]), pos[1], opt);
       break;
     case "report":
-      (await import("./worker.mjs")).report(mustExist(pos[0]), pos[1], pos.slice(2).join(" "));
+      (await import("./worker.mjs")).report(mustExist(pos[0]), pos[1], pos.slice(2).join(" "), opt);
+      break;
+    case "note":
+      console.log((await import("./brief.mjs")).note(mustExist(pos[0]), pos.slice(1).join(" "), { now: opt.now, done: typeof opt.done === "string" ? opt.done.split(",") : [] }));
+      break;
+    case "brief": {
+      const bot = mustExist(pos[0]);
+      const [{ renderBrief }, hc] = await Promise.all([import("./brief.mjs"), import("./hc.mjs")]);
+      let workers = [];
+      try {
+        workers = hc.ls().filter((t) => isWorkerOf(bot, t.name));
+      } catch {} // hc 连不上：简报照出，只是没有 worker 那一段
+      console.log(renderBrief(bot, { lang: store.loadConfig(bot).lang, workers }));
+      break;
+    }
+    case "tasks":
+      console.log((await import("./ledger.mjs")).tasksReport(mustExist(pos[0]), { all: opt.all === true }));
+      break;
+    case "verify": {
+      const r = await (await import("./ledger.mjs")).verify(mustExist(pos[0]), pos[1], opt);
+      console.log(r.text);
+      if (!r.ok) process.exitCode = 1;
+      break;
+    }
+    case "serve":
+      await (await import("./serve.mjs")).serveCommand(pos[0], opt);
       break;
     case "peers":
       console.log((await import("./provision.mjs")).roster(store.loadConfig(mustExist(pos[0]))));
@@ -289,16 +308,19 @@ async function run(argv) {
       break;
     }
     case "reap": {
-      const t = (await import("./worker.mjs")).ownWorker(mustExist(pos[0]), pos[1]);
-      (await import("./hc.mjs")).killAndRemove(t.address);
-      store.appendState(pos[0], lang(pos[0]).stReap(t.name));
+      const worker = await import("./worker.mjs");
+      const t = worker.ownWorker(mustExist(pos[0]), pos[1]);
+      worker.reap(pos[0], t, lang(pos[0]).stReap(t.name));
       console.log(`收掉了 ${t.name}`);
       break;
     }
     case "tell": {
       const t = (await import("./worker.mjs")).ownWorker(mustExist(pos[0]), pos[1]);
+      const text = words(2, "要说的话");
+      const decided = (await import("./ledger.mjs")).breakerCheck(pos[0], pos[1], opt.decision); // 两轮验收没过：先裁决，不许原样返工
       // 返工改完常常忘了再回报，大脑就一直等到 30 分钟的提醒：每条补话都带上这句
-      (await import("./hc.mjs")).send(t.address, `${words(2, "要说的话")}\n${lang(pos[0]).tellNote(CLI, pos[0], pos[1])}`);
+      (await import("./hc.mjs")).send(t.address, `${text}\n${lang(pos[0]).tellNote(CLI, pos[0], pos[1])}`);
+      decided();
       console.log(`已发给 ${t.name}`);
       break;
     }
@@ -306,7 +328,7 @@ async function run(argv) {
       console.log((await import("./hc.mjs")).read((await import("./worker.mjs")).ownWorker(mustExist(pos[0]), pos[1]).address, Number(opt.lines) || 60));
       break;
     case "done":
-      done(mustExist(pos[0]), pos.slice(1));
+      console.log((await import("./brief.mjs")).note(mustExist(pos[0]), "", { done: need(pos.slice(1).length && pos.slice(1), "事件文件名") }));
       break;
     case "notify":
       await notify(mustExist(pos[0]), need(pos[1], "标题"), pos.slice(2).join(" "));

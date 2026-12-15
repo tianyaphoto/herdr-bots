@@ -167,7 +167,7 @@ The brain can't edit its own `bot.json`, `CLAUDE.md` or `PROTOCOL.md` (permissio
 
 ### Watch a bot from your phone (Remote Control)
 
-Set `"brain": { "remote": true }` in `bot.json` and the brain starts with Claude Code's `--remote-control`. The session then shows up in claude.ai/code and the Claude mobile app as "avatar title · bot". From your phone you can see what it's doing and talk to it, just like typing into its terminal. Only the brain gets this, not workers. Run `bot restart` to apply; each new brain session appears as a new session on your phone.
+Set `"brain": { "remote": true }` in `bot.json` and the brain starts with Claude Code's `--remote-control`. The session then shows up in claude.ai/code and the Claude mobile app as "avatar title · bot". From your phone you can see what it's doing and talk to it, just like typing into its terminal. Only the brain gets this, not workers. Run `bot restart` to apply; each new brain session appears as a new session on your phone. When a session is replaced, stopped or restarted, an idle brain is first sent `/exit` so Claude Code quits on its own (up to 10 s, then it is killed); that gives the old session time to sign off, so your phone is not left with a list of dead ones.
 
 ### Starting in another folder (`cwd`)
 
@@ -220,6 +220,42 @@ bot memory-tidy <bot>              # tidy now instead of tonight
 ```
 
 A new bot only records a baseline on its first night. Turn it off with `"memoryTidy": { "enabled": false }`.
+
+## Task ledger: evidence bound to the code
+
+READY only means the worker says it's done. For tasks that change code (`bot worker … --repo <working copy>`), the framework turns "done" into a fact you can check:
+
+- The worker reports with evidence: `bot report <bot> <task> "READY …" --cmd "<acceptance command>" --exit <code>`. The framework also records the **fingerprint** of the code at that moment (the first 12 characters of the commit plus a hash of everything in the working copy, uncommitted changes included). The acceptance command must be one line of at most 300 characters.
+- The brain verifies: `bot verify <bot> <task>`. The framework re-runs that command in the same working copy and answers with one line, `GREEN` or `RED`; RED comes with the last 1.5 KB of output, and the full log is kept in `.bot/verify/`. The brain doesn't run the tests itself or pull hundreds of lines into its context.
+- `bot tasks <bot>`: where each task stands. Status is derived from an append-only ledger (`.bot/ledger.jsonl`); there is no "mark done" command: `RUNNING` → `REPORTED` → `EVIDENCE` → `VERIFIED:<fingerprint>`; `STALE` when the code changed after verification; `FAILED×n` for failed rounds in a row; `REWORK` while it is being reworked after a decision. The brain may run a different command with `--cmd` to take a look, but only the command the worker gave counts toward `VERIFIED` (when the worker gave no evidence, the command the brain first verified with counts, and it can only be changed after a decision).
+- **Two-round breaker**: after two RED rounds in a row on one task, `bot tell` refuses until it carries `--decision "<which criterion or boundary changed>"` (recorded in the ledger; the count resets). Two failed rounds of rework usually mean the criteria or the boundaries are wrong, not that the worker isn't trying.
+
+A locked bot may only run acceptance commands named in `verify.commands` in its `bot.json` (otherwise the brain would get arbitrary execution); `verify.timeoutMinutes` changes the timeout (default 30).
+
+**Acceptance commands run outside the permission system**: `bot verify` runs the command in the framework's own process, not through Claude Code's permissions. In open mode a command written by a worker first goes through the guard (exfiltration channels, reading secrets and mass deletion are blocked) and otherwise runs, which is the same level of trust as the worker being able to run any command itself. In locked mode `verify.commands` is empty by default; once you name a command like `npm test`, it executes content in the working copy that the worker can change, so that repo's code runs outside the sandbox, and "the brain can't approve its own approvals or read the token" no longer holds for it. Only name commands for repos whose content you trust.
+
+## The brief and one-command bookkeeping
+
+Measured on real sessions: over a fifth of a brain's calls were pure bookkeeping (appending to `STATE.md`, rewriting `NOW.md`, filing events, a round each), and in over four fifths of wake-ups the first step was reading the event file. Every round re-reads the whole context, so:
+
+- **Events arrive with the wake-up**: the wake notice is followed by the new events in full (up to 400 characters each; a longer one is cut and names its file). The user's words are tagged `[user]`; worker reports, other bots' messages and schedule events are tagged `[data]`.
+- **The brief**: a new session's startup notice is followed by a one-page brief the framework generates, at most 3 KB: inbox events, running workers, task status, pending approvals, the last few log lines, and a last line of pointers (index → detail → source files). When it doesn't fit, every list tightens together; it never goes over. `bot brief <bot>` prints it any time.
+- **One-command bookkeeping**: `bot note <bot> "<one log line>" --now "<what you're doing>" --done <event,event>` appends to `STATE.md`, rewrites the first line of `NOW.md` and files the events in one round. If any argument is wrong, nothing is changed.
+- When the handover index `HANDOVER.md` grows past 8 KB, both the brief and `bot doctor` say to split it.
+
+## The phone page (`bot serve`)
+
+```bash
+bot serve on --host <this computer's Tailscale or LAN address>   # on, kept alive by the supervisor; without --host only this computer can connect
+bot serve url                                                    # prints the link with its token; open it once on the phone
+bot serve off
+```
+
+The page has three things: approvals that **need you** (body, a note, approve / reject, snooze for 1 or 3 days, after which they come back), what each bot is doing with its unread reports, and a box to message a bot. When an approval's frontmatter has `options: A | B` and `recommended: A`, the card shows the options as buttons, and the answer carries "Picked: A".
+
+- The page is just another way into the `bot` CLI: answers and messages take the same path as `bot approve` / `bot send` and reach the bot's inbox as yours.
+- **The token is the key**: there are no accounts. The token in the link becomes a cookie on first open and is removed from the address bar. It is stored in `~/bots/.serve.json` (mode 600), which a locked bot cannot read; an open bot can already run any command and is held by the protocol, as before.
+- It listens on `127.0.0.1` by default. Bound to another address, any device on that network can connect, so bind a Tailscale address if you can. It is plain HTTP; don't bind it to the public internet.
 
 ## Sleep and cost control
 
@@ -294,13 +330,13 @@ Things to know in open mode:
 
 - **Project settings only** (`--setting-sources project,local`): permissive allow rules from your global settings are not carried in, and no MCP servers load.
 - **dontAsk + allowlist**: anything outside the allowlist is denied. The brain has no web access; workers do (`workerWeb`), but may only write to `runs/`, `memory/` and the folders you name in `bot.json`.
-- **`bot` commands are allowed per subcommand, pinned to the bot's own name**: the brain may only run `worker / workers / reap / tell / peek / done / notify` on itself (plus `msg` to the bots in `talksTo`); a worker may only `report` to its own bot. So the brain can't approve its own approvals, pose as you, create bots, or touch other bots.
+- **`bot` commands are allowed per subcommand, pinned to the bot's own name**: the brain may only run `worker / workers / reap / tell / peek / verify / tasks / note / brief / done / notify` on itself (plus `msg` to the bots in `talksTo`); a worker may only `report` to its own bot. So the brain can't approve its own approvals, pose as you, create bots, or touch other bots.
 - **No direct `hc`**: starting terminals or typing into other terminals is denied; the only way is `bot worker` (capped and logged).
 - **No writing files that get auto-loaded as instructions**: any `CLAUDE.md`, `CLAUDE.local.md` or `.claude/`, so instructions from a web page can't become rules for the next session. Its own `bot.json`, `PROTOCOL.md` and `.bot/` are off limits too.
 - **No reading secrets or credentials**: `.env*`, `~/.ssh`, `~/.aws`, `~/.config/gh`, the keychain, browser cookies and more (`SECRET_READ` in `src/settings.mjs`). Workers have web access, so this guards against "read it, then put it in a URL".
 - **No outward actions**: git commit / push, curl, browser, email and messaging MCP servers are denied. To do any of these, the bot files an approval and you act on it yourself.
 
-Known limits of locked mode: workers have web access and can read files outside `SECRET_READ`. Commands you allow in `workerBash` need safe arguments (e.g. don't allow `yt-dlp *`; its `--exec` runs commands, so wrap it in a script with fixed flags). After changing permissions, test them with a cheap model: have it try each operation that should be allowed or blocked, then check the results on disk.
+Known limits of locked mode: commands named in `verify.commands` run outside the sandbox (see "Task ledger"); workers have web access and can read files outside `SECRET_READ`. Commands you allow in `workerBash` need safe arguments (e.g. don't allow `yt-dlp *`; its `--exec` runs commands, so wrap it in a script with fixed flags). After changing permissions, test them with a cheap model: have it try each operation that should be allowed or blocked, then check the results on disk.
 
 The nightly memory tidy always runs locked, whatever the bot's mode.
 
@@ -313,6 +349,9 @@ The nightly memory tidy always runs locked, whatever the bot's mode.
 | `src/supervisor.mjs` | Reconciliation, the doing half: `apply()`, one pass per bot, the pass lock |
 | `src/provision.mjs` | What is written into a bot's home before its brain starts: protocol, roster, settings files |
 | `src/worker.mjs` | Dispatching workers (`bot worker`), the working-copy lock, worker reports |
+| `src/ledger.mjs` | The task ledger: evidence, code fingerprints, `bot verify`, `bot tasks`, the two-round breaker |
+| `src/brief.mjs` | The brief, the events inlined into wake notices, `bot note` |
+| `src/serve.mjs`, `src/web.html` | `bot serve`: the phone page and its API |
 | `src/setup.mjs` | `bot install` / `uninstall`, `bot new`, the `bot create` wizard |
 | `src/settings.mjs` | Claude Code permissions and launch arguments for brain and workers |
 | `src/store.mjs` | Files in a bot's home: inbox, approvals, outbox, state |

@@ -48,6 +48,7 @@ const SECRET_READ = [
   "~/.claude.json",
   `${fp(BOTS_HOME)}/*/.bot/worker-mcp.json`, // workers.mcp / brain.mcp 从 ~/.claude.json 抄出来的服务器定义，带密钥
   `${fp(BOTS_HOME)}/*/.bot/brain-mcp.json`,
+  `${fp(BOTS_HOME)}/.serve.json`, // 手机网页的令牌：拿到它就能替用户批待批
   "~/.claude/.credentials.json",
   "~/Library/Keychains/**",
   "~/Library/Cookies/**",
@@ -96,7 +97,10 @@ const hooksOf = (cfg) => {
 const READ_ONLY_BASH = ["ls *", "wc *", "date", "date *", "head *", "tail *", "grep *", "test *", "du *", "jq *", "mkdir *"];
 
 // brain 能用的 bot 子命令，名字钉死成自己：不能 approve 自己的待批、不能冒充用户留言、不能建新 bot、不能动别的 bot。
-export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify", "usage", "peers"];
+export const BRAIN_COMMANDS = ["worker", "workers", "reap", "tell", "peek", "done", "notify", "usage", "peers", "note", "brief", "tasks", "verify"];
+
+/** bot verify 能不能跑这条验收命令：受限模式要在 bot.json 的 verify.commands 里点过名（否则大脑等于拿到了任意执行）；全开模式本来就能跑任何命令。 */
+export const verifyAllowed = (cfg, cmd) => isOpen(cfg) || (cfg.verify?.commands ?? []).includes(cmd);
 
 // 夜间整理记忆的会话：不管 bot 是不是全开，都只能读、只能改 memory/ 和写一份 outbox 报告，不能跑命令、不能联网。
 // 它要读 STATE.md 和记忆里抄来的外来文字，权限收紧才放心让它半夜自己跑。

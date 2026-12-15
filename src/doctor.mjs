@@ -10,6 +10,7 @@ import { dueEvents } from "./schedule.mjs";
 import * as store from "./store.mjs";
 import * as hc from "./hc.mjs";
 import { recentGuardEvents } from "./guard.mjs";
+import { HANDOVER_SCREEN_BYTES } from "./brief.mjs";
 
 const DAY = 86400000;
 const DOCTOR_FILE = path.join(BOTS_HOME, ".doctor.json");
@@ -32,7 +33,7 @@ export function authCheck(auth, now = Date.now()) {
 }
 
 /** 一个 bot 的检查。输入都是读好的数据，方便单测。 */
-export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], approvals = [], workers = [], guard = [], now = Date.now() }) {
+export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], approvals = [], workers = [], guard = [], handoverBytes = 0, now = Date.now() }) {
   const out = [];
   const k = (s) => `${name}:${s}`;
   if (!cfg) return [bad(k("config"), `${name}：bot.json 读不出来`, `看看 ${path.join(botDir(name), "bot.json")} 是不是坏了`)];
@@ -46,6 +47,8 @@ export function botChecks({ name, cfg, rt = {}, brain, screen = "", inbox = [], 
   if (isFull(cfg) && cfg.permissions?.mode === "locked") out.push(warn(k("full-locked"), `${label}：全自动 + 受限权限，协议让它直接推代码、发布，权限却会拒`, "把 autonomy 改成 \"ask\"，或权限改成 open"));
   const ao = cfg.workers?.allowOutward;
   if (ao !== undefined && (typeof ao !== "string" || !ao.trim())) out.push(warn(k("allow-outward"), `${label}：workers.allowOutward 要写成一句话（字符串），现在是 ${JSON.stringify(ao)}`, "改 bot.json：写清用户授权 worker 做哪些对外动作，或删掉这一项"));
+  // 交接总表每次开新会话都要整份读：涨过一屏就该拆了（简报里也会提醒大脑自己拆）
+  if (handoverBytes > HANDOVER_SCREEN_BYTES) out.push(warn(k("handover"), `${label}：交接总表 HANDOVER.md 有 ${Math.round(handoverBytes / 1024)} KB，超过一屏，每次开新会话都要整份读`, `大脑下次开新会话会在简报里看到提醒；想现在就拆：bot send ${name} "把 HANDOVER.md 拆成总表 + handover/ 详情"`));
   if (cfg.cwd && !fs.existsSync(workDir(cfg))) out.push(bad(k("cwd"), `${label}：启动目录 ${cfg.cwd} 不存在，大脑和 worker 起不来`, "改 bot.json 的 cwd，或把目录建出来"));
   for (const b of dueEvents(cfg.schedule ?? [], {}, now).invalid) out.push(warn(k(`schedule-${b.id}`), `${label}：日程「${b.id}」写错了：${b.error}`, "改 bot.json 的 schedule"));
   if (cfg.enabled === false) {
@@ -135,7 +138,11 @@ export function runDoctor({ fromSupervisor = false } = {}) {
     const inbox = store.inboxItems(name).map((f) => ({ f, mtimeMs: fs.statSync(path.join(inboxDir, f)).mtimeMs }));
     const approvals = store.approvals(name).map((a) => ({ id: a.id, status: a.status, createdMs: a.meta.created ? Date.parse(a.meta.created.replace(" ", "T")) : fs.statSync(a.file).mtimeMs }));
     const workers = terminals.filter((t) => t.name?.startsWith(`${name}-`) && !t.name.endsWith("-memory-tidy"));
-    out.push(...botChecks({ name, cfg, rt: store.loadRuntime(name), brain, screen, inbox, approvals, workers, guard: recentGuardEvents(name, DAY, now), now }));
+    let handoverBytes = 0;
+    try {
+      handoverBytes = fs.statSync(path.join(botDir(name), "HANDOVER.md")).size;
+    } catch {}
+    out.push(...botChecks({ name, cfg, rt: store.loadRuntime(name), brain, screen, inbox, approvals, workers, guard: recentGuardEvents(name, DAY, now), handoverBytes, now }));
   }
   return out;
 }

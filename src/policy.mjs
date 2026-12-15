@@ -18,6 +18,8 @@ export const RETRO_ID = "retro";
 // 这些事件是用户本人的话：安静时段、超预算时也照样叫醒
 // 锚定整个文件名：worker 任务名、bot 名也可能叫 feedback，不能被当成用户的话
 const URGENT = /^\d{8}-\d{4}-(user-message|approved|rejected|feedback)(-\d+)?\.md$/;
+/** 这个收件箱事件是不是用户本人写的（留言、批复、反馈）。叫醒的优先级和简报里【用户】/【数据】的标记都认这一条。 */
+export const isUserEvent = (file) => URGENT.test(file);
 export const ROTATE_HARD_IDLE_MS = MIN; // 超过强制线：这一轮做完闲下来这么久就换，不等 5 分钟、不等收件箱清空
 
 /** 闲多久就睡（毫秒）。0 = 不睡。手机可见（remote）的 bot 默认不睡：睡着时手机上找不到它。 */
@@ -133,7 +135,7 @@ export function decide({ cfg, rt: prev = {}, brain, brainInfo, workers = [], inb
       actions.push({ type: "notify", key, title: L.budgetTitle(title), body: L.budgetBody(usageToday, budget) });
     }
   }
-  const urgent = inbox.some((f) => URGENT.test(f));
+  const urgent = inbox.some(isUserEvent);
   const quiet = inQuiet(cfg.brain?.quietHours, now);
   const held = (overBudget || quiet) && !urgent;
 

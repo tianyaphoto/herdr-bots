@@ -134,8 +134,8 @@ test("权限收紧（独立审查 2026-11-29）：bot 命令钉死子命令和�
   const w = workerSettings(c).permissions;
   const botRules = (list) => list.filter((a) => a.includes("/bin/bot"));
   // brain：只有 worker/workers/reap/tell/peek/done/notify，且第二个词必须是自己的名字
-  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify|usage|peers) yt( \*)?\)$/, r);
-  assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|feedback|new|start|stop|install|report) /.test(r)));
+  for (const r of botRules(b.allow)) assert.match(r, /\/bin\/bot (worker|workers|reap|tell|peek|done|notify|usage|peers|note|brief|tasks|verify) yt( \*)?\)$/, r);
+  assert.ok(!botRules(b.allow).some((r) => / (approve|reject|send|feedback|new|start|stop|install|report|serve) /.test(r)));
   // worker：只能 report 给自己的 bot
   assert.deepEqual(botRules(w.allow), [w.allow.find((a) => a.includes("/bin/bot report yt *"))]);
   for (const s of [b, w]) {
@@ -383,7 +383,7 @@ test("doctor：登录快过期、卡在确认框、崩溃退避、事件没人�
 });
 
 test("叫醒通知把收件箱文件名翻成人话", async () => {
-  const { describeEvent } = await import("../src/supervisor.mjs");
+  const { describeEvent } = await import("../src/brief.mjs");
   assert.equal(describeEvent("20261129-1933-worker-xr-script.md"), "worker xr-script 的回报（20261129-1933-worker-xr-script.md）");
   assert.match(describeEvent("20261129-1848-bot-message-history.md"), /^bot history 发来的消息/);
   assert.match(describeEvent("20261129-1249-user-message-2.md"), /^用户留言/);
@@ -394,7 +394,7 @@ test("叫醒通知把收件箱文件名翻成人话", async () => {
 
 test("lang: en 的 bot：启动原因、叫醒通知、协议都是英文；默认中文", async () => {
   const { renderProtocol } = await import("../src/provision.mjs");
-  const { describeEvent } = await import("../src/supervisor.mjs");
+  const { describeEvent } = await import("../src/brief.mjs");
   const { tr } = await import("../src/i18n.mjs");
   const en = { ...cfg, lang: "en" };
   const r = decide({ cfg: en, rt: {}, brain: null, now });
