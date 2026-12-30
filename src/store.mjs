@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BOTS_HOME, botDir, internal, NAME_RE } from "./paths.mjs";
 import { tr } from "./i18n.mjs";
+import { engineering } from "./eng-command.mjs";
 import { stamp, fileStamp } from "./time.mjs";
 
 export { stamp, fileStamp, localDate } from "./time.mjs";
@@ -166,6 +167,13 @@ export function decide(name, id, approved, note = "") {
   if (a.status !== "pending") throw new Error(`这条已经是 ${a.status} 了：${id}`);
   const text = fs.readFileSync(a.file, "utf8");
   const status = approved ? "approved" : "rejected";
+  // 工程授权只从用户决策入口写入，Bot 可编辑的待批文本不是凭据。
+  if (/^project-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "project.json"))) {
+    engineering(name, ["decision", id, status], true);
+  }
+  if (/^eng42-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "engineering"))) {
+    engineering(name, ["decision", id, status]);
+  }
   let next = text.replace(/^status:.*$/m, `status: ${status}`);
   if (next === text) next = text.replace(/^---\n/, `---\nstatus: ${status}\n`);
   next = next.replace(/\n---\n/, `\ndecided: ${stamp()}\n---\n`);

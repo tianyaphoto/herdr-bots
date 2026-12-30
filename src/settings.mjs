@@ -217,6 +217,15 @@ function closedBrainSettings(cfg) {
         "Grep",
         "Skill",
         ...rw([botDir(cfg.name), ...(p.brainWritable ?? [])]),
+        ...(readJson(internal(cfg.name, "project.json"))?.enabled ? [
+          `Bash(${CLI} project ${cfg.name} status)`,
+          ...["claim", "renew", "dispatch", "check", "resume"].map((op) => `Bash(${CLI} project ${cfg.name} ${op} *)`),
+        ] : []),
+        ...(readJson(internal(cfg.name, "engineering", "state.json"))?.enabled ? [
+          `Bash(${CLI} engineering ${cfg.name} status)`,
+          ...["claim", "start", "renew", "dispatch", "check", "land", "recover", "resume"].map((op) =>
+            `Bash(${CLI} engineering ${cfg.name} ${op} *)`),
+        ] : []),
         ...BRAIN_COMMANDS.flatMap((c) => [`Bash(${CLI} ${c} ${cfg.name})`, `Bash(${CLI} ${c} ${cfg.name} *)`]),
         ...(p.talksTo ?? []).map((to) => `Bash(${CLI} msg ${cfg.name} ${to} *)`), // 只能以自己的名义、发给点名的 bot
         ...READ_ONLY_BASH.map((c) => `Bash(${c})`),

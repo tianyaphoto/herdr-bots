@@ -46,6 +46,7 @@ export function webState(now = Date.now()) {
     const cfg = store.tryLoadConfig(name);
     if (!cfg) return [];
     const s = store.readJson(internal(name, "state.json"), {});
+    const project = store.readJson(internal(name, "project.json"));
     return [{
       name,
       title: cfg.title || name,
@@ -53,6 +54,13 @@ export function webState(now = Date.now()) {
       status: cfg.enabled === false ? "off" : s.brain ? s.brain.status || "starting" : s.sleeping ? "asleep" : "down",
       now: s.now || "",
       workers: (s.workers ?? []).length,
+      ...(project?.enabled && { project: {
+        phase: project.phase,
+        tasks: project.tasks.map(({ id, title, phase, owner, failures, dependsOn }) => ({
+          id, title, phase, owner, failures,
+          waitingFor: dependsOn.filter(n => !project.tasks.some(t => t.id === n && t.phase === "accepted")),
+        })),
+      } }),
       todayUsd: s.spend?.todayUsd ?? null,
       approvals: store.pendingApprovals(name).map((a) => ({
         id: a.id,

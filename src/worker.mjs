@@ -6,18 +6,20 @@ import { execFileSync } from "node:child_process";
 import * as hc from "./hc.mjs";
 import * as store from "./store.mjs";
 import * as usage from "./usage.mjs";
-import { BOTS_HOME, CLI, NAME_RE, botDir, workerName, taskOf, isWorkerOf, expandHome } from "./paths.mjs";
-import { claudeArgv, workDir, isFull, writeMcpConfig } from "./settings.mjs";
+import { BOTS_HOME, CLAUDE, CLI, NAME_RE, botDir, workerName, taskOf, isWorkerOf, expandHome } from "./paths.mjs";
+import { claudeArgv, fp, workDir, isFull, writeMcpConfig } from "./settings.mjs";
 import { tr } from "./i18n.mjs";
 import { fail, need } from "./fail.mjs";
 import * as ledger from "./ledger.mjs";
 
-export function startWorker(bot, task, opt) {
+export function startWorker(bot, task, opt, pilotDesign = null) {
   const cfg = store.loadConfig(bot);
   const name = workerName(bot, need(task, "任务名"));
   if (!NAME_RE.test(name)) fail(`任务名不合格：${name} 要求小写字母、数字、- _，整个名字不超过 32 个字符`, 2);
   const brief = path.resolve(botDir(bot), need(opt.brief, "--brief <简报文件>"));
-  if (!brief.startsWith(path.join(botDir(bot), "runs") + path.sep)) fail("简报要放在这个 bot 的 runs/<日期-任务>/ 里", 2);
+  const base = pilotDesign ? fs.realpathSync(botDir(bot)) : botDir(bot);
+  const resolved = pilotDesign ? fs.realpathSync(brief) : brief;
+  if (!resolved.startsWith(path.join(base, "runs") + path.sep)) fail("简报要放在这个 bot 的 runs/<日期-任务>/ 里", 2);
   if (!fs.existsSync(brief)) fail(`简报不存在：${brief}`, 2);
   const brain = process.env.HC_TERMINAL_ID || fail("要在 brain 的终端里调用（没有 HC_TERMINAL_ID）", 2);
   // 两个 bot worker 同时跑会都通过上限检查和 repo 锁检查（repo 锁跨 bot）：加一把全局锁，派活很快，排队无所谓
@@ -30,7 +32,7 @@ export function startWorker(bot, task, opt) {
     const repo = opt.repo ? repoKey(opt.repo) : null;
     const holder = repo && repoHolder(repo);
     if (holder) fail(`${repo} 正被 ${holder} 改着（一个工作副本同一时间只给一个 worker）。等它做完，或另开一个 worktree 再派。`);
-    launchWorker(cfg, bot, task, name, brief, brain, { ...opt, repo });
+    launchWorker(cfg, bot, task, name, brief, brain, { ...opt, repo }, pilotDesign);
   } finally {
     unlock();
   }
@@ -52,7 +54,30 @@ export function repoKey(p) {
 
 export const repoHolder = (repo, ls = hc.ls) => ls({ label: `bot.repo=${repo}` })[0]?.name ?? null;
 
-function launchWorker(cfg, bot, task, name, brief, brain, opt) {
+// 工程任务不能继承通用 worker 的额外命令、项目设置、工作目录或 MCP。
+function pilotArgv(cfg, bot, task, dir, design, session) {
+  if (cfg.permissions.mode !== "locked" || !/^eng(?:42|proj)-[a-f0-9-]{36}$/.test(path.basename(dir))) fail("工程快照不合法");
+  const { files, context, prompt } = typeof design === "string"
+    ? { files: ["export.cjs"], context: [], prompt: design }
+    : design;
+  const allowed = [...files, ...context].map((name) => `Read(${fp(path.join(dir, name))})`);
+  for (const name of files) allowed.push(`Edit(${fp(path.join(dir, name))})`);
+  const report = `${CLI} report ${bot} ${task} READY`;
+  const settings = { permissions: {
+    defaultMode: "dontAsk",
+    allow: [...allowed, `Bash(${report})`],
+    deny: ["WebFetch", "WebSearch", "Agent", "Skill", "NotebookEdit"],
+  } };
+  return [
+    "/usr/bin/env", `BOTS_HOME=${BOTS_HOME}`, CLAUDE, "--model", cfg.workers.model,
+    "--setting-sources", "", "--settings", JSON.stringify(settings),
+    "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
+    "--tools", "Read,Edit,Bash", "--session-id", session.id, "-n", `${bot}/${task}`,
+    `${prompt} 仅编辑当前目录中的 ${files.join("、")}，不运行项目代码。结束后仅执行 ${report}`,
+  ];
+}
+
+function launchWorker(cfg, bot, task, name, brief, brain, opt, pilotDesign) {
   const runDir = path.dirname(brief);
   const handover = path.join(runDir, `handover-${task}.md`);
   const L = tr(cfg.lang);
@@ -82,11 +107,12 @@ function launchWorker(cfg, bot, task, name, brief, brain, opt) {
   ].join("\n");
   // 自己定会话 id 并登记：用量账本认得出不在家目录的 worker，守护进程也靠它量 worker 的上下文
   const session = { id: crypto.randomUUID() };
-  usage.noteSession(bot, session.id, workDir(cfg), name);
-  writeMcpConfig(cfg, "worker");
-  const argv = claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, effort: opt.effort || cfg.workers.effort, title: `${bot}/${task}`, prompt, session });
+  const cwd = pilotDesign ? runDir : workDir(cfg);
+  usage.noteSession(bot, session.id, cwd, name);
+  if (!pilotDesign) writeMcpConfig(cfg, "worker");
+  const argv = pilotDesign ? pilotArgv(cfg, bot, task, runDir, pilotDesign, session) : claudeArgv(cfg, "worker", { model: opt.model || cfg.workers.model, effort: opt.effort || cfg.workers.effort, title: `${bot}/${task}`, prompt, session });
   // outliveParent：大脑换会话或崩了，worker 照样干完；回报走收件箱，不依赖大脑还是同一个终端。
-  const r = hc.run(argv, { name, cwd: workDir(cfg), parent: brain, outliveParent: true, labels: { "bot.name": bot, "bot.role": "worker", "bot.task": task, ...(opt.repo && { "bot.repo": opt.repo }) } });
+  const r = hc.run(argv, { name, cwd, parent: brain, outliveParent: true, labels: { "bot.name": bot, "bot.role": "worker", "bot.task": task, ...(opt.repo && { "bot.repo": opt.repo }) } });
   ledger.append(bot, { kind: "dispatch", task, repo: opt.repo ?? null, brief: path.relative(botDir(bot), brief) });
   store.appendState(bot, tr(cfg.lang).stDispatch(name, opt.model || cfg.workers.model, path.relative(botDir(bot), brief), r?.address));
   console.log(`已派出 ${name} → ${r?.address}。做完它会回报到 inbox/；交接文件 ${handover}`);

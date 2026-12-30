@@ -72,11 +72,13 @@ if (location.search) history.replaceState(null, "", location.pathname);
 
 const ZH = navigator.language.toLowerCase().startsWith("zh");
 const T = ZH ? {
+  project: "工程预演", phases: { design: "待批设计", waiting: "待认领", developing: "开发中", paused: "暂停", review: "待审查", accepted: "已纳入补丁" },
   needs: "等你处理", snoozed: "已推迟", bots: "Bots", none: "现在没有要你拍板的事。", recommended: "推荐", approve: "批准", reject: "拒绝",
   note: "批注（可不写）", s1: "推迟 1 天", s3: "3 天", unsnooze: "取消推迟", more: "展开全文", send: "发送", say: (n) => `给 ${n} 留言`, sent: "留言已送到", decided: "已答复", snoozedOk: "已推迟",
   failed: "没成功：", close: "关闭", updated: "更新于 ", workers: (n) => `${n} 个 worker`, today: (x) => `今天 $${x}`, unread: "未读报告", offline: "连不上电脑",
   status: { working: "在干活", idle: "闲着", done: "闲着", blocked: "在等你", error: "出错了", asleep: "睡着（有事会醒）", off: "已停用", down: "没在跑", starting: "启动中" },
 } : {
+  project: "Project preview", phases: { design: "Design pending", waiting: "Unclaimed", developing: "In progress", paused: "Paused", review: "In review", accepted: "In patch" },
   needs: "Needs you", snoozed: "Snoozed", bots: "Bots", none: "Nothing is waiting for you.", recommended: "Recommended", approve: "Approve", reject: "Reject",
   note: "Note (optional)", s1: "Snooze 1 day", s3: "3 days", unsnooze: "Unsnooze", more: "Show all", send: "Send", say: (n) => `Message ${n}`, sent: "Message delivered", decided: "Answered", snoozedOk: "Snoozed",
   failed: "Failed: ", close: "Close", updated: "Updated ", workers: (n) => `${n} worker(s)`, today: (x) => `$${x} today`, unread: "Unread reports", offline: "Can't reach the computer",
@@ -164,6 +166,13 @@ function botCard(bot) {
   put(card,
     el("div", { class: "bot-head" }, el("span", { class: "avatar", textContent: bot.avatar }), el("div", {}, el("div", { class: "bot-name", textContent: bot.title }), el("div", { class: "status" }, el("span", { class: `dot ${bot.status}` }), el("span", { textContent: meta })))),
     bot.now && el("p", { class: "now", textContent: bot.now }),
+    bot.project && el("details", {},
+      el("summary", { textContent: `${T.project} · ${bot.project.tasks.filter(t => t.phase === "accepted").length}/${bot.project.tasks.length}` }),
+      bot.project.tasks.map(t => el("p", { class: "now", textContent: [
+        `#${t.id} ${t.title}`, T.phases[bot.project.phase === "design" ? "design" : t.phase], t.owner,
+        t.waitingFor.length ? (ZH ? "等待 " : "Waiting for ") + t.waitingFor.map(n => "#" + n).join(", ") : "",
+        t.failures ? (ZH ? "失败 " : "Failed ") + t.failures : "",
+      ].filter(Boolean).join(" · ") }))),
     bot.reports.length > 0 && el("ul", { class: "reports", "aria-label": T.unread }, bot.reports.map((r) => el("li", {}, el("button", { textContent: r.title, on: { click: () => openReport(bot, r) } })))),
     el("div", { class: "row" }, el("div", { class: "grow" }, msg), el("button", { class: "primary", textContent: T.send, on: { click: () => {
       if (!msg.value.trim()) return msg.focus();
