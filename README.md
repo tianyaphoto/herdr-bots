@@ -221,6 +221,12 @@ bot memory-tidy <bot>              # tidy now instead of tonight
 
 A new bot only records a baseline on its first night. Turn it off with `"memoryTidy": { "enabled": false }`.
 
+## Engineering previews
+
+For a locked bot, run `bot project <bot> plan /absolute/path/plan.json` to stage a read-only preview of selected tracked files from a Git checkout. Approve the plan, then claim independent tasks in parallel. The developer and specialist workers receive separate snapshots. Each accepted patch must pass the plan's sandboxed Node checks, previous regression cases and a human review. Approval advances only the private preview. `bot project <bot> status` returns the cumulative patch path. Check it with `git apply --check` against the original commit.
+
+[Plan example and commands](docs/engineering-team.zh-CN.md#真实项目只读预演) (Chinese). This opt-in mode needs macOS, Git, system Perl and sandbox-exec. The separate `bot engineering <bot> init` pilot exercises conditional Git landing on a disposable local fixture only. Neither mode pushes code or publishes builds.
+
 ## Task ledger: evidence bound to the code
 
 READY only means the worker says it's done. For tasks that change code (`bot worker … --repo <working copy>`), the framework turns "done" into a fact you can check:

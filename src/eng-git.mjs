@@ -299,7 +299,7 @@ function initBare(repo) {
       "-c", "core.hooksPath=/dev/null",
       "-c", "protocol.allow=never",
       "-c", "core.fsmonitor=false",
-      "init", "--bare", "--quiet", "--template=/dev/null", "--object-format=sha1", repo,
+      "init", "--bare", "--quiet", "--template=", "--object-format=sha1", repo,
     ], { env: safeEnv() });
   } catch (error) {
     const stderr = Buffer.isBuffer(error?.stderr) ? error.stderr.toString("utf8") : String(error?.stderr ?? "");

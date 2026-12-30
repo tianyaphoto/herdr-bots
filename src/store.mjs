@@ -168,6 +168,9 @@ export function decide(name, id, approved, note = "") {
   const text = fs.readFileSync(a.file, "utf8");
   const status = approved ? "approved" : "rejected";
   // 工程授权只从用户决策入口写入，Bot 可编辑的待批文本不是凭据。
+  if (/^project-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "project.json"))) {
+    engineering(name, ["decision", id, status], true);
+  }
   if (/^eng42-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "engineering"))) {
     engineering(name, ["decision", id, status]);
   }

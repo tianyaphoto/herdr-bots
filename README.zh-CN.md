@@ -221,7 +221,11 @@ bot memory-tidy <bot>          # 现在就整理，不等夜里
 
 新 bot 第一晚只记基线。不想要就写 `"memoryTidy": { "enabled": false }`。
 
-## 隔离工程试点
+## 工程任务与补丁预演
+
+`bot project <bot> plan <计划.json>` 从真实 Git 仓库的 HEAD 读取指定文件。支持多任务依赖、并行开发、专项评审和沙箱验收。每次人工批准后生成累计补丁，源仓库保持不变。查看[计划示例与命令](docs/engineering-team.zh-CN.md#真实项目只读预演)。
+
+### 隔离工程试点
 
 `bot engineering <bot> init` 只为采用 locked 权限的 Bot 创建本地示例仓库，默认关闭。首版限定在 #42 空输入导出修复，使用已有待批入口，设计和最终合入分别批准。不会接入你的项目或发版。详见[工程团队方案和试点步骤](docs/engineering-team.zh-CN.md#试点操作)。
 

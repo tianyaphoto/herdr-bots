@@ -217,6 +217,10 @@ function closedBrainSettings(cfg) {
         "Grep",
         "Skill",
         ...rw([botDir(cfg.name), ...(p.brainWritable ?? [])]),
+        ...(readJson(internal(cfg.name, "project.json"))?.enabled ? [
+          `Bash(${CLI} project ${cfg.name} status)`,
+          ...["claim", "renew", "dispatch", "check", "resume"].map((op) => `Bash(${CLI} project ${cfg.name} ${op} *)`),
+        ] : []),
         ...(readJson(internal(cfg.name, "engineering", "state.json"))?.enabled ? [
           `Bash(${CLI} engineering ${cfg.name} status)`,
           ...["claim", "start", "renew", "dispatch", "check", "land", "recover", "resume"].map((op) =>

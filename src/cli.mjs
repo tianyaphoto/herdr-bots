@@ -40,6 +40,7 @@ brain 专用：
   bot done <bot> <事件文件名…>     处理完的事件挪进 inbox/done/
   bot note <bot> <流水账一行…> [--now 在干嘛] [--done 事件,事件]  一轮记完账：追加 STATE.md、改 NOW.md 第一行、归档事件
   bot brief <bot>                  一页简报（不超过 3 KB）：收件箱原文、worker、任务、待批、流水账最后几行
+  bot project <bot> <操作>           真实项目只读预演，plan / claim / dispatch / check / status / resume / cancel / close
   bot engineering <bot> <操作>       隔离工程试点，init / claim / start / dispatch / check / land / status / cancel / disable
   bot tasks <bot> [--all]          每个任务到哪一步（由账本推出：RUNNING / REPORTED / EVIDENCE / VERIFIED / STALE / FAILED）
   bot verify <bot> <任务名> [--cmd 命令] [--timeout 分钟]  在任务的工作副本里重跑验收命令，回一行 GREEN / RED
@@ -288,9 +289,10 @@ async function run(argv) {
       console.log(renderBrief(bot, { lang: store.loadConfig(bot).lang, workers }));
       break;
     }
+    case "project":
     case "engineering": {
       if (pos[1] === "decision" || Object.keys(opt).length) fail("请使用 bot approve / reject 处理待批，工程操作只接受位置参数");
-      console.log((await import("./eng-command.mjs")).engineering(mustExist(pos[0]), pos.slice(1)));
+      console.log((await import("./eng-command.mjs")).engineering(mustExist(pos[0]), pos.slice(1), cmd === "project"));
       break;
     }
     case "tasks":

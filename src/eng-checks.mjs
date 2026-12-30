@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 const MAX_SOURCE_BYTES = 512 * 1024;
@@ -137,7 +138,7 @@ function sandboxReady(sourceDir, outputDir) {
   }
 }
 
-function runNode({ sourceDir, outputDir, args, timeout = RUN_TIMEOUT_MS }) {
+function runNode({ sourceDir, outputDir, args, input, timeout = RUN_TIMEOUT_MS }) {
   const env = {
     PATH: path.dirname(process.execPath),
     HOME: outputDir,
@@ -158,7 +159,8 @@ function runNode({ sourceDir, outputDir, args, timeout = RUN_TIMEOUT_MS }) {
       timeout,
       killSignal: "SIGKILL",
       maxBuffer: MAX_OUTPUT_BYTES,
-      stdio: ["ignore", "pipe", "pipe"],
+      input,
+      stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
     });
     return { status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), error: null };
   } catch (error) {
@@ -180,7 +182,9 @@ function writeSnapshot(root, files) {
   fs.mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   for (const [name, text] of Object.entries(files)) {
     const target = path.join(sourceDir, name);
-    fs.writeFileSync(target, text, { mode: 0o444 });
+    if (!target.startsWith(sourceDir + path.sep)) throw new Error("invalid snapshot path");
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(target, text, { mode: 0o444, flag: "wx" });
     fs.chmodSync(target, 0o444);
   }
   fs.chmodSync(sourceDir, 0o555);
@@ -188,6 +192,37 @@ function writeSnapshot(root, files) {
     sourceDir: fs.realpathSync(sourceDir),
     outputDir: fs.realpathSync(outputDir),
   };
+}
+
+// 一次性回执通过 stdin 传入，不能放进候选代码可见的 argv。只有用例返回且事件循环正常结束才发送。
+const probeRunner = `
+  (async () => {
+    const { readFileSync, writeSync } = require("node:fs");
+    const { script, receipt } = JSON.parse(readFileSync(0, "utf8"));
+    const once = process.once.bind(process);
+    const invoke = new (async function () {}).constructor("require", script);
+    await invoke(require);
+    once("beforeExit", () => writeSync(1, receipt));
+  })().catch(() => { process.exitCode = 1; });
+`;
+
+// 项目用例由操作者在候选代码之外指定。每次运行只挂载一份全新的文件快照。
+export function runProbe(files, script, expected) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-probe-"));
+  try {
+    const dirs = writeSnapshot(root, files);
+    if (!sandboxReady(dirs.sourceDir, dirs.outputDir)) throw new Error("sandbox-exec 不可用，无法验收");
+    const receipt = randomUUID();
+    const run = runNode({ ...dirs, args: ["--max-old-space-size=96", "-e", probeRunner],
+      input: JSON.stringify({ script, receipt }) });
+    const completed = run.stdout.subarray(-receipt.length).equals(Buffer.from(receipt));
+    const output = completed ? run.stdout.subarray(0, -receipt.length) : run.stdout;
+    const match = output.equals(Buffer.from(expected));
+    return { ok: completed && run.status === 0 && match, completed, exit: run.status, match, bytes: output.length };
+  } finally {
+    restorePermissions(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function outputBytes(file) {

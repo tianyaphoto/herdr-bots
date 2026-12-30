@@ -79,6 +79,7 @@ export function renderBrief(bot, { lang, inbox = store.inboxItems(bot), workers 
   const stateLines = read("STATE.md").split("\n").filter((l) => l.startsWith("- "));
   const handover = fs.statSync(path.join(dir, "HANDOVER.md"), { throwIfNoEntry: false })?.size ?? 0;
   const pending = store.pendingApprovals(bot);
+  const project = store.readJson(path.join(dir, ".bot", "project.json"));
   const pilot = store.readJson(path.join(dir, ".bot", "engineering", "state.json"));
   const live = workers.filter((w) => w.state !== "finished");
   const open = [...ledger.tasksOf(bot).values()].filter((t) => !t.reaped).sort((a, b) => b.updatedMs - a.updatedMs);
@@ -91,6 +92,7 @@ export function renderBrief(bot, { lang, inbox = store.inboxItems(bot), workers 
     [
       L.briefHead,
       `${L.briefNow}${store.nowLine(bot) || "-"}`,
+      ...(project?.enabled ? [`bot project ${bot} status · ${project.tasks.filter(t => t.phase === "accepted").length}/${project.tasks.length} · ${project.phase}`] : []),
       ...(pilot?.enabled ? [cut(plain(`#42 · ${pilot.phase} · ${pilot.owner || "-"} · bot engineering ${bot} status`), 180)] : []),
       ...list(L.briefInbox(inbox.length), inbox.map((f) => eventLine(bot, f, lang, evChars)), cap, "ls inbox/"),
       ...list(L.briefWorkers(live.length), live.map((w) => `- ${w.name} ${w.status ?? "?"}`), cap, "bot workers"),

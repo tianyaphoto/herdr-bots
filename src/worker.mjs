@@ -17,7 +17,9 @@ export function startWorker(bot, task, opt, pilotDesign = null) {
   const name = workerName(bot, need(task, "任务名"));
   if (!NAME_RE.test(name)) fail(`任务名不合格：${name} 要求小写字母、数字、- _，整个名字不超过 32 个字符`, 2);
   const brief = path.resolve(botDir(bot), need(opt.brief, "--brief <简报文件>"));
-  if (!brief.startsWith(path.join(botDir(bot), "runs") + path.sep)) fail("简报要放在这个 bot 的 runs/<日期-任务>/ 里", 2);
+  const base = pilotDesign ? fs.realpathSync(botDir(bot)) : botDir(bot);
+  const resolved = pilotDesign ? fs.realpathSync(brief) : brief;
+  if (!resolved.startsWith(path.join(base, "runs") + path.sep)) fail("简报要放在这个 bot 的 runs/<日期-任务>/ 里", 2);
   if (!fs.existsSync(brief)) fail(`简报不存在：${brief}`, 2);
   const brain = process.env.HC_TERMINAL_ID || fail("要在 brain 的终端里调用（没有 HC_TERMINAL_ID）", 2);
   // 两个 bot worker 同时跑会都通过上限检查和 repo 锁检查（repo 锁跨 bot）：加一把全局锁，派活很快，排队无所谓
@@ -54,12 +56,16 @@ export const repoHolder = (repo, ls = hc.ls) => ls({ label: `bot.repo=${repo}` }
 
 // 工程任务不能继承通用 worker 的额外命令、项目设置、工作目录或 MCP。
 function pilotArgv(cfg, bot, task, dir, design, session) {
-  if (cfg.permissions.mode !== "locked" || !/^eng42-[a-f0-9-]{36}$/.test(path.basename(dir))) fail("工程快照不合法");
-  const file = fp(path.join(dir, "export.cjs"));
+  if (cfg.permissions.mode !== "locked" || !/^eng(?:42|proj)-[a-f0-9-]{36}$/.test(path.basename(dir))) fail("工程快照不合法");
+  const { files, context, prompt } = typeof design === "string"
+    ? { files: ["export.cjs"], context: [], prompt: design }
+    : design;
+  const allowed = [...files, ...context].map((name) => `Read(${fp(path.join(dir, name))})`);
+  for (const name of files) allowed.push(`Edit(${fp(path.join(dir, name))})`);
   const report = `${CLI} report ${bot} ${task} READY`;
   const settings = { permissions: {
     defaultMode: "dontAsk",
-    allow: [`Read(${file})`, `Edit(${file})`, `Bash(${report})`],
+    allow: [...allowed, `Bash(${report})`],
     deny: ["WebFetch", "WebSearch", "Agent", "Skill", "NotebookEdit"],
   } };
   return [
@@ -67,7 +73,7 @@ function pilotArgv(cfg, bot, task, dir, design, session) {
     "--setting-sources", "", "--settings", JSON.stringify(settings),
     "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
     "--tools", "Read,Edit,Bash", "--session-id", session.id, "-n", `${bot}/${task}`,
-    `${design} 仅编辑当前目录的 export.cjs，不运行项目代码。结束后仅执行 ${report}`,
+    `${prompt} 仅编辑当前目录中的 ${files.join("、")}，不运行项目代码。结束后仅执行 ${report}`,
   ];
 }
 
