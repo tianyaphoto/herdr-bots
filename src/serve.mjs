@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { SERVE_FILE, SERVE_TERMINAL, SNOOZE_FILE, internal } from "./paths.mjs";
 import * as store from "./store.mjs";
@@ -16,6 +17,7 @@ const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), "web.html")
 const COOKIE = "bt";
 const DAY = 86400000;
 const MAX_BODY = 64 * 1024;
+const BODY_CHARS = 6000; // 待批正文每次轮询都带着，只带开头；全文走 /api/approval
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 
 const loadServe = () => ({ ...DEFAULTS, ...store.readJson(SERVE_FILE, {}) });
@@ -65,7 +67,8 @@ export function webState(now = Date.now()) {
       approvals: store.pendingApprovals(name).map((a) => ({
         id: a.id,
         title: a.title,
-        body: a.body.trim().slice(0, 6000),
+        body: a.body.trim().slice(0, BODY_CHARS),
+        more: Math.max(0, a.body.trim().length - BODY_CHARS), // 还有多少字没给：页面要写明，点“展开全文”再取
         created: a.meta.created || "",
         options: a.options,
         recommended: a.recommended,
@@ -111,6 +114,12 @@ export function handle(req, cfg, now = Date.now()) {
     const r = bot && store.outbox(bot).find((o) => o.id === url.searchParams.get("id")); // 只认列得出来的报告，id 不会被当成路径
     if (!r) return bad(404, "no such report");
     return json(200, { ok: true, title: r.title, text: fs.readFileSync(r.file, "utf8").slice(0, 200000) });
+  }
+  if (req.method === "GET" && url.pathname === "/api/approval") {
+    const bot = botOf(url.searchParams.get("bot"));
+    const a = bot && store.approvals(bot).find((x) => x.id === url.searchParams.get("id"));
+    if (!a) return bad(404, "no such approval");
+    return json(200, { ok: true, text: a.body.trim() });
   }
   if (req.method !== "POST") return bad(404, "not found");
   if (!/^application\/json\s*(;|$)/i.test(String(headers["content-type"] ?? ""))) return bad(415, "json only");
@@ -160,6 +169,25 @@ export function handle(req, cfg, now = Date.now()) {
   }
 }
 
+/** 工程待批要等文件锁、可能还要重新核对，会占住好几秒到一分钟：放到另一个线程，别让整个网页停住。普通待批照旧当场做完。 */
+export function slowDecision(req, cfg) {
+  if (req.method !== "POST" || !/^\/api\/decide(\?|$)/.test(req.url) || !authed(req.headers ?? {}, cfg.token)) return false;
+  try {
+    return /^(project|eng42)-[a-f0-9]{32}$/.test(JSON.parse(req.body).id);
+  } catch {
+    return false;
+  }
+}
+
+function inThread(req, cfg) {
+  return new Promise((resolve) => {
+    const worker = new Worker(new URL("./serve-decide.mjs", import.meta.url), { workerData: { req, cfg } });
+    worker.once("message", resolve);
+    worker.once("error", (e) => resolve(bad(500, e.message)));
+    worker.once("exit", () => resolve(bad(500, "decision thread stopped"))); // 已经有结果的话这句不起作用
+  });
+}
+
 function startServer(cfg) {
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -169,10 +197,11 @@ function startServer(cfg) {
       if (size > MAX_BODY) req.destroy();
       else chunks.push(c);
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       let out;
       try {
-        out = handle({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }, cfg);
+        const r = { method: req.method, url: req.url, headers: { ...req.headers }, body: Buffer.concat(chunks).toString("utf8") };
+        out = slowDecision(r, cfg) ? await inThread(r, cfg) : handle(r, cfg);
       } catch (e) {
         out = bad(500, e.message);
       }

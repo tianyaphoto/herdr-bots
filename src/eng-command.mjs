@@ -5,12 +5,19 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { BOTS_HOME, BOT_RE, internal } from "./paths.mjs";
 
+const WAIT_SECONDS = 60;
+// 依次拿 N 把锁，描述符从 3 开始排，带给后面的程序。先自己的、后全局的，顺序固定，不会互相等死。
 const locked = `
-  $^F = 3;
-  open(my $lock, ">>", shift @ARGV) or die "open lock: $!";
-  fileno($lock) == 3 or die "lock descriptor";
-  alarm 60;
-  flock($lock, LOCK_EX) or die "flock: $!";
+  my $n = shift @ARGV;
+  $^F = 2 + $n;
+  my @locks;
+  alarm ${WAIT_SECONDS};
+  for my $fd (3 .. 2 + $n) {
+    open(my $lock, ">>", shift @ARGV) or die "open lock: $!";
+    fileno($lock) == $fd or die "lock descriptor";
+    flock($lock, LOCK_EX) or die "flock: $!";
+    push @locks, $lock;
+  }
   alarm 0;
   exec { $ARGV[0] } @ARGV or die "exec: $!";
 `;
@@ -23,8 +30,10 @@ function projectPaths(bot, args) {
     const stat = fs.lstatSync(target, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory()) throw new Error("工程输出目录不允许链接");
   }
-  const lock = fs.lstatSync(path.join(home, ".project.lock"), { throwIfNoEntry: false });
-  if (lock && (!lock.isFile() || lock.nlink !== 1)) throw new Error("项目锁不允许重定向");
+  for (const file of [path.join(home, ".project.lock"), path.join(dir, ".bot", "project.lock")]) {
+    const lock = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (lock && (!lock.isFile() || lock.nlink !== 1)) throw new Error("项目锁不允许重定向");
+  }
   if (args[0] !== "plan") return;
   const input = args[1];
   const stat = input && fs.lstatSync(input);
@@ -42,14 +51,18 @@ export function engineering(bot, args, project = false) {
   const parent = internal(bot);
   if (args[0] === (project ? "plan" : "init")) fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(parent)) throw new Error("工程试点未开启");
-  const result = spawnSync("/usr/bin/perl", ["-MFcntl=:flock", "-e", locked,
-    path.join(project ? BOTS_HOME : parent, project ? ".project.lock" : "engineering.lock"),
-    process.execPath, fileURLToPath(new URL(project ? "./project.mjs" : "./engineering.mjs", import.meta.url)),
-    bot, ...args], { encoding: "utf8", env: {
+  // 每个 bot 一把锁：一个 bot 在长时间验收，不耽误别的 bot。只有登记要和别的 bot 抢仓库，再加一把全局的
+  const files = [path.join(parent, project ? "project.lock" : "engineering.lock")];
+  if (project && args[0] === "plan") files.push(path.join(BOTS_HOME, ".project.lock"));
+  const program = [process.execPath, fileURLToPath(new URL(project ? "./project.mjs" : "./engineering.mjs", import.meta.url)), bot, ...args];
+  const readOnly = project && (args[0] ?? "status") === "status"; // 只读一份整份替换的状态文件，不用排队
+  const [bin, argv] = readOnly ? [program[0], program.slice(1)] : ["/usr/bin/perl", ["-MFcntl=:flock", "-e", locked, String(files.length), ...files, ...program]];
+  const result = spawnSync(bin, argv, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: {
     BOTS_HOME, PATH: "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", HOME: process.env.HOME,
     HC_TERMINAL_ID: process.env.HC_TERMINAL_ID, HC_BIN: process.env.HC_BIN, CLAUDE_BIN: process.env.CLAUDE_BIN,
   } });
   if (result.error) throw result.error;
+  if (result.signal === "SIGALRM") throw new Error(`${bot} 正在处理另一条工程命令（多半是验收），等了 ${WAIT_SECONDS} 秒还没轮到。这条没有执行，过一会儿再试`);
   if (result.status !== 0) throw new Error(result.stderr.trim() || "工程任务中断，请检查状态");
   // startWorker 也会打印派工通知，工程命令只返回最后一行状态。
   return result.stdout.trim().split("\n").at(-1);

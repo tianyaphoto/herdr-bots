@@ -92,7 +92,7 @@ export function renderBrief(bot, { lang, inbox = store.inboxItems(bot), workers 
     [
       L.briefHead,
       `${L.briefNow}${store.nowLine(bot) || "-"}`,
-      ...(project?.enabled ? [`bot project ${bot} status · ${project.tasks.filter(t => t.phase === "accepted").length}/${project.tasks.length} · ${project.phase}`] : []),
+      ...(project?.enabled ? [`bot project ${bot} status · ${project.tasks.filter(t => t.phase === "accepted").length}/${project.tasks.length} · ${project.phase} · ${L.projectGuide}`] : []),
       ...(pilot?.enabled ? [cut(plain(`#42 · ${pilot.phase} · ${pilot.owner || "-"} · bot engineering ${bot} status`), 180)] : []),
       ...list(L.briefInbox(inbox.length), inbox.map((f) => eventLine(bot, f, lang, evChars)), cap, "ls inbox/"),
       ...list(L.briefWorkers(live.length), live.map((w) => `- ${w.name} ${w.status ?? "?"}`), cap, "bot workers"),

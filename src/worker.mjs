@@ -60,7 +60,8 @@ function pilotArgv(cfg, bot, task, dir, design, session) {
   const { files, context, prompt } = typeof design === "string"
     ? { files: ["export.cjs"], context: [], prompt: design }
     : design;
-  const allowed = [...files, ...context].map((name) => `Read(${fp(path.join(dir, name))})`);
+  const brief = typeof design === "string" ? [] : ["brief.md"]; // 要求和验收用例写在里面，只读
+  const allowed = [...files, ...context, ...brief].map((name) => `Read(${fp(path.join(dir, name))})`);
   for (const name of files) allowed.push(`Edit(${fp(path.join(dir, name))})`);
   const report = `${CLI} report ${bot} ${task} READY`;
   const settings = { permissions: {
