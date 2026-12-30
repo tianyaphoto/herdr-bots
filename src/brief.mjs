@@ -79,6 +79,7 @@ export function renderBrief(bot, { lang, inbox = store.inboxItems(bot), workers 
   const stateLines = read("STATE.md").split("\n").filter((l) => l.startsWith("- "));
   const handover = fs.statSync(path.join(dir, "HANDOVER.md"), { throwIfNoEntry: false })?.size ?? 0;
   const pending = store.pendingApprovals(bot);
+  const pilot = store.readJson(path.join(dir, ".bot", "engineering", "state.json"));
   const live = workers.filter((w) => w.state !== "finished");
   const open = [...ledger.tasksOf(bot).values()].filter((t) => !t.reaped).sort((a, b) => b.updatedMs - a.updatedMs);
   const list = (title, items, cap, pointer) => (items.length ? [title, ...items.slice(0, cap), ...(items.length > cap ? [L.briefMore(items.length - cap, pointer)] : [])] : []);
@@ -90,6 +91,7 @@ export function renderBrief(bot, { lang, inbox = store.inboxItems(bot), workers 
     [
       L.briefHead,
       `${L.briefNow}${store.nowLine(bot) || "-"}`,
+      ...(pilot?.enabled ? [cut(plain(`#42 · ${pilot.phase} · ${pilot.owner || "-"} · bot engineering ${bot} status`), 180)] : []),
       ...list(L.briefInbox(inbox.length), inbox.map((f) => eventLine(bot, f, lang, evChars)), cap, "ls inbox/"),
       ...list(L.briefWorkers(live.length), live.map((w) => `- ${w.name} ${w.status ?? "?"}`), cap, "bot workers"),
       ...list(L.briefTasks(open.length), open.map((t) => `- ${cut(plain(ledger.taskLine(t, { now })), 240)}`), cap, "bot tasks"),
