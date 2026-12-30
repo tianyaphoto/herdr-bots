@@ -203,8 +203,11 @@ const probeRunner = `
     const invoke = new (async function () {}).constructor("require", script);
     await invoke(require);
     once("beforeExit", () => writeSync(1, receipt));
-  })().catch(() => { process.exitCode = 1; });
+  })().catch((error) => { process.exitCode = 1; require("node:fs").writeSync(2, String(error?.stack ?? error).slice(0, 2000)); });
 `;
+
+const HEAD_CHARS = 400;
+const head = (text) => (text.length > HEAD_CHARS ? text.slice(0, HEAD_CHARS).toWellFormed() + "…" : text);
 
 // 项目用例由操作者在候选代码之外指定。每次运行只挂载一份全新的文件快照。
 export function runProbe(files, script, expected) {
@@ -218,7 +221,10 @@ export function runProbe(files, script, expected) {
     const completed = run.stdout.subarray(-receipt.length).equals(Buffer.from(receipt));
     const output = completed ? run.stdout.subarray(0, -receipt.length) : run.stdout;
     const match = output.equals(Buffer.from(expected));
-    return { ok: completed && run.status === 0 && match, completed, exit: run.status, match, bytes: output.length };
+    const ok = completed && run.status === 0 && match;
+    // 失败时留下实际输出的开头和错误的开头，否则谁也看不出错在哪。它们是候选代码写的，只当数据用
+    const error = run.error?.code === "ETIMEDOUT" ? `超过 ${RUN_TIMEOUT_MS / 1000} 秒` : head(run.stderr.toString().replaceAll(dirs.sourceDir, "."));
+    return { ok, completed, exit: run.status, match, bytes: output.length, ...(!ok && { got: head(output.toString()), ...(error && { error }) }) };
   } finally {
     restorePermissions(root);
     fs.rmSync(root, { recursive: true, force: true });

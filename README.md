@@ -223,7 +223,7 @@ A new bot only records a baseline on its first night. Turn it off with `"memoryT
 
 ## Engineering previews
 
-For a locked bot, run `bot project <bot> plan /absolute/path/plan.json` to stage a read-only preview of selected tracked files from a Git checkout. Approve the plan, then claim independent tasks in parallel. The developer and specialist workers receive separate snapshots. Each accepted patch must pass the plan's sandboxed Node checks, previous regression cases and a human review. Approval advances only the private preview. `bot project <bot> status` returns the cumulative patch path. Check it with `git apply --check` against the original commit.
+For a locked bot, run `bot project <bot> plan /absolute/path/plan.json` to stage a read-only preview of selected tracked files from a Git checkout. Approve the plan, then claim independent tasks in parallel. The developer and specialist workers receive separate snapshots. Each accepted patch must pass the plan's sandboxed Node checks, previous regression cases and a human review; the approval quotes what the reviewers wrote. Approval advances only the private preview. `bot project <bot> status` returns the cumulative patch path. Check it with `git apply --check` against the `base` commit that status shows. You can commit an accepted patch and carry on with the remaining tasks, as long as nobody else changes the files in the plan. Approvals don't expire while they wait for you.
 
 [Plan example and commands](docs/engineering-team.zh-CN.md#真实项目只读预演) (Chinese). This opt-in mode needs macOS, Git, system Perl and sandbox-exec. The separate `bot engineering <bot> init` pilot exercises conditional Git landing on a disposable local fixture only. Neither mode pushes code or publishes builds.
 

@@ -74,13 +74,13 @@ const ZH = navigator.language.toLowerCase().startsWith("zh");
 const T = ZH ? {
   project: "工程预演", phases: { design: "待批设计", waiting: "待认领", developing: "开发中", paused: "暂停", review: "待审查", accepted: "已纳入补丁" },
   needs: "等你处理", snoozed: "已推迟", bots: "Bots", none: "现在没有要你拍板的事。", recommended: "推荐", approve: "批准", reject: "拒绝",
-  note: "批注（可不写）", s1: "推迟 1 天", s3: "3 天", unsnooze: "取消推迟", more: "展开全文", send: "发送", say: (n) => `给 ${n} 留言`, sent: "留言已送到", decided: "已答复", snoozedOk: "已推迟",
+  note: "批注（可不写）", s1: "推迟 1 天", s3: "3 天", unsnooze: "取消推迟", more: "展开全文", rest: (n) => `\n\n…后面还有 ${n} 字，点“展开全文”看完再决定`, send: "发送", say: (n) => `给 ${n} 留言`, sent: "留言已送到", decided: "已答复", snoozedOk: "已推迟",
   failed: "没成功：", close: "关闭", updated: "更新于 ", workers: (n) => `${n} 个 worker`, today: (x) => `今天 $${x}`, unread: "未读报告", offline: "连不上电脑",
   status: { working: "在干活", idle: "闲着", done: "闲着", blocked: "在等你", error: "出错了", asleep: "睡着（有事会醒）", off: "已停用", down: "没在跑", starting: "启动中" },
 } : {
   project: "Project preview", phases: { design: "Design pending", waiting: "Unclaimed", developing: "In progress", paused: "Paused", review: "In review", accepted: "In patch" },
   needs: "Needs you", snoozed: "Snoozed", bots: "Bots", none: "Nothing is waiting for you.", recommended: "Recommended", approve: "Approve", reject: "Reject",
-  note: "Note (optional)", s1: "Snooze 1 day", s3: "3 days", unsnooze: "Unsnooze", more: "Show all", send: "Send", say: (n) => `Message ${n}`, sent: "Message delivered", decided: "Answered", snoozedOk: "Snoozed",
+  note: "Note (optional)", s1: "Snooze 1 day", s3: "3 days", unsnooze: "Unsnooze", more: "Show all", rest: (n) => `\n\n… ${n} more characters. Tap "Show all" and read them before you decide`, send: "Send", say: (n) => `Message ${n}`, sent: "Message delivered", decided: "Answered", snoozedOk: "Snoozed",
   failed: "Failed: ", close: "Close", updated: "Updated ", workers: (n) => `${n} worker(s)`, today: (x) => `$${x} today`, unread: "Unread reports", offline: "Can't reach the computer",
   status: { working: "working", idle: "idle", done: "idle", blocked: "waiting for you", error: "error", asleep: "asleep (wakes on events)", off: "disabled", down: "not running", starting: "starting" },
 };
@@ -121,7 +121,7 @@ function field(key, placeholder) {
 function approvalCard(bot, a) {
   const key = `a:${bot.name}/${a.id}`;
   const note = field(key, T.note);
-  const body = el("p", { class: "body" + (a.body.length > 320 ? " folded" : ""), textContent: a.body });
+  const body = el("p", { class: "body" + (a.body.length > 320 ? " folded" : ""), textContent: a.body + (a.more ? T.rest(a.more) : "") });
   const card = el("section", { class: "card" });
   const decide = (extra) => act(card, T.decided, async () => { await post("/api/decide", { bot: bot.name, id: a.id, text: note.value, ...extra }); delete drafts[key]; });
   const snooze = (days) => act(card, days ? T.snoozedOk : T.unsnooze, () => post("/api/snooze", { bot: bot.name, id: a.id, days }));
@@ -129,7 +129,16 @@ function approvalCard(bot, a) {
     el("div", { class: "who" }, el("span", { textContent: `${bot.avatar} ${bot.title}` }), el("span", { textContent: a.created })),
     el("div", { class: "title", textContent: a.title }),
     body,
-    a.body.length > 320 && el("button", { class: "link", textContent: T.more, on: { click: (e) => { body.classList.remove("folded"); e.target.remove(); } } }),
+    a.body.length > 320 && el("button", { class: "link", textContent: T.more, on: { click: async (e) => {
+      if (a.more) {
+        try {
+          const j = await (await fetch(`/api/approval?bot=${encodeURIComponent(bot.name)}&id=${encodeURIComponent(a.id)}`)).json();
+          if (!j.ok) throw new Error(j.error);
+          body.textContent = j.text;
+        } catch (err) { return toast(T.failed + err.message); }
+      }
+      body.classList.remove("folded"); e.target.remove();
+    } } }),
     a.options.length > 0 && el("div", { class: "options" }, a.options.map((o) => {
       const rec = o === a.recommended;
       return el("button", { class: rec ? "primary" : "", on: { click: () => decide({ option: o }) } }, el("span", { textContent: o }), rec && el("span", { class: "tag", textContent: T.recommended }));

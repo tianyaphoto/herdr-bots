@@ -169,7 +169,7 @@ export function decide(name, id, approved, note = "") {
   const status = approved ? "approved" : "rejected";
   // 工程授权只从用户决策入口写入，Bot 可编辑的待批文本不是凭据。
   if (/^project-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "project.json"))) {
-    engineering(name, ["decision", id, status], true);
+    engineering(name, ["decision", id, status, ...(note ? [note.replaceAll("\0", "")] : [])], true); // 批注一起给：拒绝的理由要进下一份简报
   }
   if (/^eng42-[a-f0-9]{32}$/.test(id) && fs.existsSync(internal(name, "engineering"))) {
     engineering(name, ["decision", id, status]);
